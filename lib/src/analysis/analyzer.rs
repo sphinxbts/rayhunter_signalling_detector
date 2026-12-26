@@ -1,0 +1,1289 @@
+use chrono::{DateTime, FixedOffset};
+use log::debug;
+use pcap_file_tokio::pcapng::blocks::enhanced_packet::EnhancedPacketBlock;
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+
+use crate::DeviceMetadata;
+use crate::analysis::diagnostic::DiagnosticAnalyzer;
+use crate::diag::{DiagParsingError, Message, MessagesContainer};
+use crate::gsmtap::{GsmtapHeader, GsmtapMessage, GsmtapType, parser as gsmtap_parser};
+use crate::util::RuntimeMetadata;
+
+use super::{
+    auth_failure::AuthFailureAnalyzer,
+    cell_consistency::CellConsistencyAnalyzer,
+    connection_redirect_downgrade::ConnectionRedirect2GDowngradeAnalyzer,
+    identity_disclosure::IdentityDisclosureAnalyzer,
+    imsi_paging::ImsiPagingAnalyzer,
+    imsi_requested::ImsiRequestedAnalyzer,
+    incomplete_sib::IncompleteSibAnalyzer,
+    information_element::{InformationElement, InformationElementError},
+    lpp::{LppLocationRequestAnalyzer, LppLocationTrackingAnalyzer},
+    measurement::Ml1Measurement,
+    nas_null_cipher::NasNullCipherAnalyzer,
+    nas_reject::NasRejectAnalyzer,
+    no_nas_messages::NoNasMessagesAnalyzer,
+    null_cipher::NullCipherAnalyzer,
+    null_integrity::NullIntegrityAnalyzer,
+    priority_2g_downgrade::LteSib6And7DowngradeAnalyzer,
+    rat_downgrade::RatDowngradeAnalyzer,
+    rrc_null_integrity::RrcNullIntegrityAnalyzer,
+    rrlp::RrlpLocationAnalyzer,
+    silent_sms::SilentSmsAnalyzer,
+    test_analyzer::TestAnalyzer,
+};
+
+/// A list of booleans which stores information about which analyzers are enabled
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+#[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
+pub struct AnalyzerConfig {
+    pub diagnostic_analyzer: bool,
+    pub connection_redirect_2g_downgrade: bool,
+    pub lte_sib6_and_7_downgrade: bool,
+    pub null_cipher: bool,
+    pub nas_null_cipher: bool,
+    pub incomplete_sib: bool,
+    pub test_analyzer: bool,
+    pub imsi_requested: bool,
+    pub no_nas_messages: bool,
+    pub nas_reject_identity: bool,
+    pub auth_failure: bool,
+    pub null_integrity: bool,
+    pub identity_disclosure: bool,
+    pub rat_downgrade: bool,
+    pub imsi_paging: bool,
+    pub rrc_null_integrity: bool,
+    pub cell_consistency: bool,
+    pub lpp_location_request: bool,
+    pub lpp_location_tracking: bool,
+    pub rrlp_location_request: bool,
+    pub silent_sms: bool,
+}
+
+impl Default for AnalyzerConfig {
+    fn default() -> Self {
+        AnalyzerConfig {
+            imsi_requested: true,
+            lpp_location_request: false,
+            lpp_location_tracking: false,
+            rrlp_location_request: false,
+            silent_sms: false,
+            diagnostic_analyzer: true,
+            connection_redirect_2g_downgrade: true,
+            lte_sib6_and_7_downgrade: true,
+            null_cipher: true,
+            nas_null_cipher: true,
+            incomplete_sib: true,
+            test_analyzer: false,
+            no_nas_messages: false,
+            // Off by default: EMM cause #9/#10 also occurs benignly (MME restart,
+            // GUTI/MME-pool mismatch, idle-timer implicit detach), so the
+            // severity needs per-network false-positive calibration before use.
+            nas_reject_identity: false,
+            // Off by default: #21 (synch failure) fires on a genuine SQN resync
+            // or a SIM swap, so the severity needs calibration first.
+            auth_failure: false,
+            // Off by default: EIA0 is legitimate for an unauthenticated emergency
+            // call, so it needs per-network false-positive calibration.
+            null_integrity: false,
+            // Off by default: a UE with no stored GUTI discloses its IMSI on a
+            // genuine first attach, so the severity needs per-network calibration.
+            identity_disclosure: false,
+            // Off by default: a genuine inter-RAT handover is a Handover command,
+            // and SIB8 is legitimate where CDMA2000 still runs, so this needs
+            // per-market calibration.
+            rat_downgrade: false,
+            // Off by default: paging by IMSI is a strong signal but needs
+            // per-network false-positive calibration before enabling.
+            imsi_paging: false,
+            // Off by default: EIA0 is legitimate for an unauthenticated
+            // emergency call, so it needs per-network calibration and
+            // emergency-case suppression.
+            rrc_null_integrity: false,
+            cell_consistency: false,
+        }
+    }
+}
+
+pub const REPORT_VERSION: u32 = 2;
+
+/// The severity level of an event.
+///
+/// Informational does not result in any alert on the display.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
+pub enum EventType {
+    Informational = 0,
+    Low = 1,
+    Medium = 2,
+    High = 3,
+}
+
+impl<'de> Deserialize<'de> for EventType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::Error;
+
+        #[derive(Deserialize)]
+        #[serde(tag = "type")]
+        enum OldEventType {
+            QualitativeWarning { severity: String },
+            Informational,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum EventTypeHelper {
+            New(String),
+            Old(OldEventType),
+        }
+
+        match EventTypeHelper::deserialize(deserializer)? {
+            EventTypeHelper::New(s) => match s.as_str() {
+                "Informational" => Ok(EventType::Informational),
+                "Low" => Ok(EventType::Low),
+                "Medium" => Ok(EventType::Medium),
+                "High" => Ok(EventType::High),
+                _ => Err(D::Error::custom(format!("unknown EventType: {s}"))),
+            },
+            EventTypeHelper::Old(old) => match old {
+                OldEventType::Informational => Ok(EventType::Informational),
+                OldEventType::QualitativeWarning { severity } => match severity.as_str() {
+                    "Low" => Ok(EventType::Low),
+                    "Medium" => Ok(EventType::Medium),
+                    "High" => Ok(EventType::High),
+                    _ => Err(D::Error::custom(format!("unknown severity: {severity}"))),
+                },
+            },
+        }
+    }
+}
+
+/// Events are user-facing signals that can be emitted by an [Analyzer] upon a
+/// message being received. They can be used to signifiy an IC detection
+/// warning, or just to display some relevant information to the user.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Event {
+    pub event_type: EventType,
+    pub message: String,
+}
+
+/// An [Analyzer] represents one type of heuristic for detecting an IMSI Catcher
+/// (IC). While maintaining some amount of state is useful, be mindful of how
+/// much memory your [Analyzer] uses at runtime, since rayhunter may run for
+/// many hours at a time with dozens of [Analyzers](Analyzer) working in parallel.
+pub trait Analyzer {
+    /// Returns a user-friendly, concise name for your heuristic.
+    fn get_name(&self) -> Cow<'_, str>;
+
+    /// Returns a user-friendly description of what your heuristic looks for,
+    /// the types of [Events](Event) it may return, as well as possible false-positive
+    /// conditions that may trigger an [Event]. If different [Events](Event) have
+    /// different false-positive conditions, consider including them in its
+    /// `message` field.
+    fn get_description(&self) -> Cow<'_, str>;
+
+    /// Analyze a single [InformationElement], possibly returning an [Event] if your
+    /// heuristic deems it relevant. `timestamp` is the timestamp of the packet
+    /// that produced this element. Again, be mindful of any state your
+    /// [Analyzer] updates per message, since it may be run over hundreds or
+    /// thousands of them alongside many other [Analyzers](Analyzer).
+    fn analyze_information_element(
+        &mut self,
+        ie: &InformationElement,
+        packet_num: usize,
+        timestamp: DateTime<FixedOffset>,
+    ) -> Option<Event>;
+
+    /// Reports a skipped, unhandled, or otherwise unparsed packet to the analyzer.
+    /// Time-based analyzers can also call this from [Self::analyze_information_element]
+    /// to process the timestamp of a parsed packet. The default implementation does
+    /// nothing.
+    fn report_skipped_packet(&mut self, _timestamp: DateTime<FixedOffset>) -> Option<Event> {
+        None
+    }
+
+    /// Reports a physical-layer (ML1) serving/neighbor cell measurement to the
+    /// analyzer: PCI, EARFCN and RSRP, carrying no subscriber identity. These do
+    /// not arrive as an [`InformationElement`] (they are not RRC/NAS), so an
+    /// analyzer that correlates cell identity or signal strength over a recording
+    /// consumes them here.
+    ///
+    /// The default implementation delegates to [`Self::report_skipped_packet`],
+    /// so a time-based analyzer that does not care about measurements keeps
+    /// advancing its clock on these packets with no extra work. An analyzer that
+    /// DOES override this handles the ML1 packet exactly once; if it also needs
+    /// the time tick it must call `self.report_skipped_packet(timestamp)` AND
+    /// return the single resulting event itself (this method returns only one
+    /// `Option<Event>`, so dropping that return value would silently drop a
+    /// time-based alert).
+    fn report_measurement(
+        &mut self,
+        _measurement: &Ml1Measurement,
+        _packet_num: usize,
+        timestamp: DateTime<FixedOffset>,
+    ) -> Option<Event> {
+        self.report_skipped_packet(timestamp)
+    }
+
+    /// Returns a version number for this Analyzer. This should only ever
+    /// increase in value, and do so whenever substantial changes are made to
+    /// the Analyzer's heuristic.
+    fn get_version(&self) -> u32;
+}
+
+/// Specific information on a given analyzer
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
+pub struct AnalyzerMetadata {
+    /// The analyzer name
+    pub name: String,
+    /// A description of what the analyzer does
+    pub description: String,
+    /// The deployed version of the analyzer code
+    pub version: u32,
+}
+
+/// The metadata for an analyzed report
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+#[derive(Default)]
+#[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
+pub struct ReportMetadata {
+    /// A vector array of which analyzers were in use for the analysis
+    pub analyzers: Vec<AnalyzerMetadata>,
+    /// The runtime metadata for rayhunter during the recording and analysis
+    pub rayhunter: RuntimeMetadata,
+    /// The version of the reporting format used
+    // anytime the format of the report changes, bump this by 1
+    //
+    // the default is 0. we consider our legacy (unversioned) heuristics to be v0 -- this'll let us
+    // clearly differentiate some known false-positive-results from the pre-versioned era from v1
+    // heuristics
+    pub report_version: u32,
+}
+
+impl ReportMetadata {
+    /// Normalize the report metadata to the current version
+    pub fn normalize(&mut self) {
+        self.report_version = REPORT_VERSION;
+    }
+}
+
+/// Normalizer for analysis report lines that maintains state internally.
+/// The first line is expected to be ReportMetadata, and subsequent lines
+/// are expected to be AnalysisRow entries.
+pub struct AnalysisLineNormalizer {
+    is_first: bool,
+}
+
+impl Default for AnalysisLineNormalizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AnalysisLineNormalizer {
+    pub fn new() -> Self {
+        Self { is_first: true }
+    }
+
+    /// Normalize a single line from an analysis report.
+    /// Returns the normalized JSON string with a newline appended.
+    pub fn normalize_line(&mut self, line: String) -> String {
+        if self.is_first {
+            self.is_first = false;
+            // the first line is the report metadata. we overwrite the report version there to
+            // latest, because the output of the remaining lines will follow latest versions
+            if let Ok(mut metadata) = serde_json::from_str::<ReportMetadata>(&line) {
+                metadata.normalize();
+                serde_json::to_string(&metadata).unwrap_or(line) + "\n"
+            } else {
+                line + "\n"
+            }
+        } else {
+            // Remaining lines are AnalysisRow, roundtrip them through serde to normalize them.
+            if let Ok(row) = serde_json::from_str::<AnalysisRow>(&line) {
+                serde_json::to_string(&row).unwrap_or(line) + "\n"
+            } else {
+                line + "\n"
+            }
+        }
+    }
+}
+
+#[derive(Serialize, Debug, Default)]
+pub struct AnalysisRow {
+    pub packet_timestamp: Option<DateTime<FixedOffset>>,
+    pub skipped_message_reason: Option<String>,
+    pub events: Vec<Option<Event>>,
+}
+
+impl AnalysisRow {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.skipped_message_reason.is_none() && !self.contains_warnings()
+    }
+
+    pub fn contains_warnings(&self) -> bool {
+        self.get_max_event_type() != EventType::Informational
+    }
+
+    pub fn get_max_event_type(&self) -> EventType {
+        self.events
+            .iter()
+            .flatten()
+            .map(|event| event.event_type)
+            .max()
+            .unwrap_or(EventType::Informational)
+    }
+}
+
+impl<'de> Deserialize<'de> for AnalysisRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::Error;
+
+        #[derive(Deserialize)]
+        struct V1AnalysisEntry {
+            timestamp: DateTime<FixedOffset>,
+            events: Vec<Option<Event>>,
+        }
+
+        #[derive(Deserialize)]
+        struct V1Format {
+            timestamp: DateTime<FixedOffset>,
+            skipped_message_reasons: Vec<String>,
+            analysis: Vec<V1AnalysisEntry>,
+        }
+
+        #[derive(Deserialize)]
+        struct V2Format {
+            packet_timestamp: Option<DateTime<FixedOffset>>,
+            skipped_message_reason: Option<String>,
+            events: Vec<Option<Event>>,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum RowFormat {
+            V1(V1Format),
+            V2(V2Format),
+        }
+
+        match RowFormat::deserialize(deserializer)? {
+            RowFormat::V1(v1) => {
+                // For v1 format, we can only deserialize the first non-skipped analysis entry
+                // The caller needs to handle multiple rows differently for v1
+                if let Some(first_analysis) = v1.analysis.first() {
+                    Ok(AnalysisRow {
+                        packet_timestamp: Some(first_analysis.timestamp),
+                        skipped_message_reason: None,
+                        events: first_analysis.events.clone(),
+                    })
+                } else if let Some(first_reason) = v1.skipped_message_reasons.first() {
+                    Ok(AnalysisRow {
+                        packet_timestamp: Some(v1.timestamp),
+                        skipped_message_reason: Some(first_reason.clone()),
+                        events: Vec::new(),
+                    })
+                } else {
+                    Err(D::Error::custom(
+                        "V1 format has no analysis entries or skipped reasons",
+                    ))
+                }
+            }
+            RowFormat::V2(v2) => Ok(AnalysisRow {
+                packet_timestamp: v2.packet_timestamp,
+                skipped_message_reason: v2.skipped_message_reason,
+                events: v2.events,
+            }),
+        }
+    }
+}
+
+pub struct Harness {
+    analyzers: Vec<Box<dyn Analyzer + Send>>,
+    packet_num: usize,
+}
+
+impl Default for Harness {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Harness {
+    pub fn new() -> Self {
+        Self {
+            analyzers: Vec::new(),
+            packet_num: 0,
+        }
+    }
+
+    pub fn new_with_config(
+        analyzer_config: &AnalyzerConfig,
+        device_metadata: &DeviceMetadata,
+    ) -> Self {
+        let mut harness = Harness::new();
+
+        if analyzer_config.imsi_requested {
+            harness.add_analyzer(Box::new(ImsiRequestedAnalyzer::new(
+                device_metadata.home_plmn.clone(),
+            )));
+        }
+        if analyzer_config.connection_redirect_2g_downgrade {
+            harness.add_analyzer(Box::new(ConnectionRedirect2GDowngradeAnalyzer {}));
+        }
+        if analyzer_config.lte_sib6_and_7_downgrade {
+            harness.add_analyzer(Box::new(LteSib6And7DowngradeAnalyzer::new()));
+        }
+        if analyzer_config.null_cipher {
+            harness.add_analyzer(Box::new(NullCipherAnalyzer {}));
+        }
+
+        if analyzer_config.nas_null_cipher {
+            harness.add_analyzer(Box::new(NasNullCipherAnalyzer {}))
+        }
+
+        if analyzer_config.incomplete_sib {
+            harness.add_analyzer(Box::new(IncompleteSibAnalyzer {}))
+        }
+
+        if analyzer_config.test_analyzer {
+            harness.add_analyzer(Box::new(TestAnalyzer {}))
+        }
+
+        if analyzer_config.no_nas_messages {
+            harness.add_analyzer(Box::new(NoNasMessagesAnalyzer::new()))
+        }
+
+        if analyzer_config.nas_reject_identity {
+            harness.add_analyzer(Box::new(NasRejectAnalyzer))
+        }
+
+        if analyzer_config.auth_failure {
+            harness.add_analyzer(Box::new(AuthFailureAnalyzer))
+        }
+
+        if analyzer_config.null_integrity {
+            harness.add_analyzer(Box::new(NullIntegrityAnalyzer))
+        }
+
+        if analyzer_config.identity_disclosure {
+            harness.add_analyzer(Box::new(IdentityDisclosureAnalyzer))
+        }
+
+        if analyzer_config.rat_downgrade {
+            harness.add_analyzer(Box::new(RatDowngradeAnalyzer))
+        }
+
+        if analyzer_config.imsi_paging {
+            harness.add_analyzer(Box::new(ImsiPagingAnalyzer))
+        }
+
+        if analyzer_config.rrc_null_integrity {
+            harness.add_analyzer(Box::new(RrcNullIntegrityAnalyzer))
+        }
+
+        if analyzer_config.cell_consistency {
+            harness.add_analyzer(Box::new(CellConsistencyAnalyzer::default()))
+        }
+
+        if analyzer_config.lpp_location_request {
+            harness.add_analyzer(Box::new(LppLocationRequestAnalyzer::new()))
+        }
+        if analyzer_config.lpp_location_tracking {
+            harness.add_analyzer(Box::new(LppLocationTrackingAnalyzer::new()))
+        }
+        if analyzer_config.rrlp_location_request {
+            harness.add_analyzer(Box::new(RrlpLocationAnalyzer {}))
+        }
+        if analyzer_config.silent_sms {
+            harness.add_analyzer(Box::new(SilentSmsAnalyzer::default()))
+        }
+        if analyzer_config.diagnostic_analyzer {
+            harness.add_analyzer(Box::new(DiagnosticAnalyzer {}));
+        }
+
+        harness
+    }
+
+    pub fn add_analyzer(&mut self, analyzer: Box<dyn Analyzer + Send>) {
+        self.analyzers.push(analyzer);
+    }
+
+    pub fn analyze_pcap_packet(&mut self, packet: EnhancedPacketBlock) -> AnalysisRow {
+        self.packet_num += 1;
+
+        let epoch = DateTime::parse_from_rfc3339("1980-01-06T00:00:00-00:00").unwrap();
+        let packet_timestamp = epoch + packet.timestamp;
+        let mut row = AnalysisRow {
+            packet_timestamp: Some(packet_timestamp),
+            skipped_message_reason: None,
+            events: Vec::new(),
+        };
+        let gsmtap_offset = 20 + 8;
+        let Some(gsmtap_data) = packet.data.get(gsmtap_offset..) else {
+            row.skipped_message_reason = Some("Truncated packet header".into());
+            row.events = self.report_skipped_packet(packet_timestamp);
+            return row;
+        };
+        if gsmtap_data.len() < 16 || gsmtap_data[0] != 2 || gsmtap_data[1] != 4 {
+            row.skipped_message_reason = Some("Unsupported or truncated GSMTAP header".into());
+            row.events = self.report_skipped_packet(packet_timestamp);
+            return row;
+        }
+        // the type and subtype are at byte offsets 3 and 13, respectively
+        let mut gsmtap_header = match GsmtapType::new(gsmtap_data[2], gsmtap_data[12]) {
+            Ok(gsmtap_type) => GsmtapHeader::new(gsmtap_type),
+            Err(err) => {
+                row.skipped_message_reason = Some(format!("failed to read GsmtapHeader: {err:?}"));
+                row.events = self.report_skipped_packet(packet_timestamp);
+                self.assert_events_match_analyzers(&row.events);
+                return row;
+            }
+        };
+        gsmtap_header.uplink = gsmtap_data[4] & 0x40 != 0;
+        let packet_offset = gsmtap_offset + 16;
+        let packet_data = &packet.data[packet_offset..];
+        let gsmtap_message = GsmtapMessage {
+            header: gsmtap_header,
+            payload: packet_data.to_vec(),
+        };
+        let element = match InformationElement::try_from(&gsmtap_message) {
+            Ok(element) => element,
+            // T-OR-124: LTE MAC frames (e.g. RACH) are carried into GSMTAP/pcap
+            // for visibility but are not RRC/NAS information elements -- they are
+            // intentionally not analyzed, not a parser coverage gap. Drop them
+            // like any non-analyzer message (report_skipped_packet) WITHOUT a
+            // skip reason, so they do not inflate the unsupported-skip metric. A
+            // future LTE-MAC analyzer (T-OR-117) could consume them.
+            Err(InformationElementError::UnsupportedGsmtapType(
+                GsmtapType::LteMac | GsmtapType::LteMacFramed,
+            )) => {
+                row.events = self.report_skipped_packet(packet_timestamp);
+                self.assert_events_match_analyzers(&row.events);
+                return row;
+            }
+            Err(err) => {
+                let msg = format!(
+                    "in packet {}, failed to convert gsmtap message to IE: {err:?}",
+                    self.packet_num
+                );
+                debug!("{msg}");
+                row.skipped_message_reason = Some(msg);
+                row.events = self.report_skipped_packet(packet_timestamp);
+                self.assert_events_match_analyzers(&row.events);
+                return row;
+            }
+        };
+        row.events = self.analyze_information_element(&element, packet_timestamp);
+        self.assert_events_match_analyzers(&row.events);
+        row
+    }
+
+    pub fn analyze_qmdl_message(
+        &mut self,
+        maybe_qmdl_message: Result<Message, DiagParsingError>,
+    ) -> AnalysisRow {
+        let mut row = AnalysisRow::new();
+        self.packet_num += 1;
+
+        let qmdl_message = match maybe_qmdl_message {
+            Ok(msg) => msg,
+            Err(err) => {
+                row.skipped_message_reason = Some(format!("{err:?}"));
+                return row;
+            }
+        };
+        let packet_timestamp = if let Message::Log { timestamp, .. } = &qmdl_message {
+            Some(timestamp.to_datetime())
+        } else {
+            None
+        };
+        row.packet_timestamp = packet_timestamp;
+
+        // Physical-layer ML1 measurement logs are not GSMTAP-convertible, so they
+        // would otherwise be reported as skipped. Surface them to analyzers via
+        // report_measurement before the GSMTAP path consumes the message. An
+        // analyzer that does not override report_measurement advances its clock
+        // through the default (which delegates to report_skipped_packet).
+        if let (Message::Log { body, .. }, Some(timestamp)) = (&qmdl_message, packet_timestamp)
+            && let Some(measurement) = Ml1Measurement::from_log_body(body)
+        {
+            row.events = self.report_measurement(&measurement, timestamp);
+            self.assert_events_match_analyzers(&row.events);
+            return row;
+        }
+
+        let (timestamp, gsmtap_msg) = match gsmtap_parser::parse(qmdl_message) {
+            Ok(Some((timestamp, msg))) => (timestamp.to_datetime(), msg),
+            Ok(None) => {
+                if let Some(timestamp) = packet_timestamp {
+                    row.events = self.report_skipped_packet(timestamp);
+                    self.assert_events_match_analyzers(&row.events);
+                }
+                return row;
+            }
+            Err(err) => {
+                row.skipped_message_reason = Some(format!("{err:?}"));
+                if let Some(timestamp) = packet_timestamp {
+                    row.events = self.report_skipped_packet(timestamp);
+                    self.assert_events_match_analyzers(&row.events);
+                }
+                return row;
+            }
+        };
+
+        let element = match InformationElement::try_from(&gsmtap_msg) {
+            Ok(element) => element,
+            // T-OR-124: see the pcap path above -- intentionally-unanalyzed LTE
+            // MAC frames are dropped without a skip reason, so they stop counting
+            // as unsupported skips in `rayhunter-check`.
+            Err(InformationElementError::UnsupportedGsmtapType(
+                GsmtapType::LteMac | GsmtapType::LteMacFramed,
+            )) => {
+                row.events = self.report_skipped_packet(timestamp);
+                self.assert_events_match_analyzers(&row.events);
+                return row;
+            }
+            Err(err) => {
+                row.skipped_message_reason = Some(format!("{err:?}"));
+                row.events = self.report_skipped_packet(timestamp);
+                self.assert_events_match_analyzers(&row.events);
+                return row;
+            }
+        };
+
+        row.events = self.analyze_information_element(&element, timestamp);
+        self.assert_events_match_analyzers(&row.events);
+        row
+    }
+
+    pub fn analyze_qmdl_messages(&mut self, container: MessagesContainer) -> Vec<AnalysisRow> {
+        container
+            .messages()
+            .drain(..)
+            .map(|maybe_message| self.analyze_qmdl_message(maybe_message))
+            .collect()
+    }
+
+    fn analyze_information_element(
+        &mut self,
+        ie: &InformationElement,
+        timestamp: DateTime<FixedOffset>,
+    ) -> Vec<Option<Event>> {
+        // This method is private because incrementing packet_num is currently handled entirely by the other
+        // methods that call this one. This could be changed with some careful refactoring, but
+        // while this method is only used by other Harness methods, let's keep it private to help
+        // ensure we always bump packet_num exactly once for each processed packet.
+        let packet_str = self.packet_suffix();
+        self.analyzers
+            .iter_mut()
+            .map(|analyzer| {
+                let mut maybe_event =
+                    analyzer.analyze_information_element(ie, self.packet_num, timestamp);
+                if let Some(ref mut event) = maybe_event {
+                    event.message.push_str(&packet_str);
+                }
+                maybe_event
+            })
+            .collect()
+    }
+
+    fn report_skipped_packet(&mut self, timestamp: DateTime<FixedOffset>) -> Vec<Option<Event>> {
+        let packet_str = self.packet_suffix();
+        self.analyzers
+            .iter_mut()
+            .map(|analyzer| {
+                let mut maybe_event = analyzer.report_skipped_packet(timestamp);
+                if let Some(ref mut event) = maybe_event {
+                    event.message.push_str(&packet_str);
+                }
+                maybe_event
+            })
+            .collect()
+    }
+
+    fn report_measurement(
+        &mut self,
+        measurement: &Ml1Measurement,
+        timestamp: DateTime<FixedOffset>,
+    ) -> Vec<Option<Event>> {
+        let packet_str = self.packet_suffix();
+        let packet_num = self.packet_num;
+        self.analyzers
+            .iter_mut()
+            .map(|analyzer| {
+                let mut maybe_event =
+                    analyzer.report_measurement(measurement, packet_num, timestamp);
+                if let Some(ref mut event) = maybe_event {
+                    event.message.push_str(&packet_str);
+                }
+                maybe_event
+            })
+            .collect()
+    }
+
+    fn packet_suffix(&self) -> String {
+        format!(" (packet {})", self.packet_num)
+    }
+
+    fn assert_events_match_analyzers(&self, events: &[Option<Event>]) {
+        assert_eq!(events.len(), self.analyzers.len());
+    }
+    pub fn get_metadata(&self) -> ReportMetadata {
+        let mut analyzers = Vec::new();
+        for analyzer in &self.analyzers {
+            analyzers.push(AnalyzerMetadata {
+                name: analyzer.get_name().to_string(),
+                description: analyzer.get_description().to_string(),
+                version: analyzer.get_version(),
+            });
+        }
+
+        let rayhunter = RuntimeMetadata::new();
+
+        ReportMetadata {
+            analyzers,
+            rayhunter,
+            report_version: REPORT_VERSION,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn analyzer_config_missing_keys_default_off() {
+        // An existing config that predates a newer analyzer key must still
+        // deserialize (via #[serde(default)]), with the new analyzer OFF -- so an
+        // in-place config upgrade never silently enables an uncalibrated detector.
+        let config: AnalyzerConfig = serde_json::from_value(json!({})).unwrap();
+        assert!(!config.nas_reject_identity);
+        assert!(!config.auth_failure);
+        assert!(!config.null_integrity);
+        assert!(!config.identity_disclosure);
+        assert!(!config.rat_downgrade);
+        assert!(!config.imsi_paging);
+        assert!(!config.rrc_null_integrity);
+        assert!(!config.cell_consistency);
+        // A config that sets an existing key keeps the rest at their defaults.
+        let config: AnalyzerConfig =
+            serde_json::from_value(json!({ "imsi_requested": true })).unwrap();
+        assert!(config.imsi_requested);
+        assert!(!config.nas_reject_identity);
+        assert!(!config.auth_failure);
+        assert!(!config.null_integrity);
+        assert!(!config.identity_disclosure);
+        assert!(!config.rat_downgrade);
+        assert!(!config.imsi_paging);
+        assert!(!config.rrc_null_integrity);
+        assert!(!config.cell_consistency);
+    }
+
+    #[test]
+    fn new_with_config_wires_nas_reject_only_when_enabled() {
+        let metadata = DeviceMetadata::default();
+        let names = |config: &AnalyzerConfig| {
+            Harness::new_with_config(config, &metadata)
+                .get_metadata()
+                .analyzers
+                .iter()
+                .any(|a| a.name.contains("NAS Reject"))
+        };
+        assert!(names(&AnalyzerConfig {
+            nas_reject_identity: true,
+            ..Default::default()
+        }));
+        assert!(!names(&AnalyzerConfig {
+            nas_reject_identity: false,
+            ..Default::default()
+        }));
+    }
+
+    #[test]
+    fn new_with_config_wires_auth_failure_only_when_enabled() {
+        let metadata = DeviceMetadata::default();
+        let expected = AuthFailureAnalyzer.get_name().into_owned();
+        let has = |config: &AnalyzerConfig| {
+            Harness::new_with_config(config, &metadata)
+                .get_metadata()
+                .analyzers
+                .iter()
+                .any(|a| a.name == expected)
+        };
+        assert!(has(&AnalyzerConfig {
+            auth_failure: true,
+            ..Default::default()
+        }));
+        assert!(!has(&AnalyzerConfig {
+            auth_failure: false,
+            ..Default::default()
+        }));
+    }
+
+    #[test]
+    fn new_with_config_wires_null_integrity_only_when_enabled() {
+        let metadata = DeviceMetadata::default();
+        let expected = NullIntegrityAnalyzer.get_name().into_owned();
+        let has = |config: &AnalyzerConfig| {
+            Harness::new_with_config(config, &metadata)
+                .get_metadata()
+                .analyzers
+                .iter()
+                .any(|a| a.name == expected)
+        };
+        assert!(has(&AnalyzerConfig {
+            null_integrity: true,
+            ..Default::default()
+        }));
+        assert!(!has(&AnalyzerConfig {
+            null_integrity: false,
+            ..Default::default()
+        }));
+    }
+
+    #[test]
+    fn new_with_config_wires_identity_disclosure_only_when_enabled() {
+        let metadata = DeviceMetadata::default();
+        let expected = IdentityDisclosureAnalyzer.get_name().into_owned();
+        let has = |config: &AnalyzerConfig| {
+            Harness::new_with_config(config, &metadata)
+                .get_metadata()
+                .analyzers
+                .iter()
+                .any(|a| a.name == expected)
+        };
+        assert!(has(&AnalyzerConfig {
+            identity_disclosure: true,
+            ..Default::default()
+        }));
+        assert!(!has(&AnalyzerConfig {
+            identity_disclosure: false,
+            ..Default::default()
+        }));
+    }
+
+    #[test]
+    fn new_with_config_wires_rat_downgrade_only_when_enabled() {
+        let metadata = DeviceMetadata::default();
+        let expected = RatDowngradeAnalyzer.get_name().into_owned();
+        let has = |config: &AnalyzerConfig| {
+            Harness::new_with_config(config, &metadata)
+                .get_metadata()
+                .analyzers
+                .iter()
+                .any(|a| a.name == expected)
+        };
+        assert!(has(&AnalyzerConfig {
+            rat_downgrade: true,
+            ..Default::default()
+        }));
+        assert!(!has(&AnalyzerConfig {
+            rat_downgrade: false,
+            ..Default::default()
+        }));
+    }
+
+    #[test]
+    fn new_with_config_wires_imsi_paging_only_when_enabled() {
+        let metadata = DeviceMetadata::default();
+        let expected = ImsiPagingAnalyzer.get_name().into_owned();
+        let has = |config: &AnalyzerConfig| {
+            Harness::new_with_config(config, &metadata)
+                .get_metadata()
+                .analyzers
+                .iter()
+                .any(|a| a.name == expected)
+        };
+        assert!(has(&AnalyzerConfig {
+            imsi_paging: true,
+            ..Default::default()
+        }));
+        assert!(!has(&AnalyzerConfig {
+            imsi_paging: false,
+            ..Default::default()
+        }));
+    }
+
+    #[test]
+    fn new_with_config_wires_rrc_null_integrity_only_when_enabled() {
+        let metadata = DeviceMetadata::default();
+        let expected = RrcNullIntegrityAnalyzer.get_name().into_owned();
+        let has = |config: &AnalyzerConfig| {
+            Harness::new_with_config(config, &metadata)
+                .get_metadata()
+                .analyzers
+                .iter()
+                .any(|a| a.name == expected)
+        };
+        assert!(has(&AnalyzerConfig {
+            rrc_null_integrity: true,
+            ..Default::default()
+        }));
+        assert!(!has(&AnalyzerConfig {
+            rrc_null_integrity: false,
+            ..Default::default()
+        }));
+    }
+
+    #[test]
+    fn new_with_config_wires_cell_consistency_only_when_enabled() {
+        let metadata = DeviceMetadata::default();
+        let expected = CellConsistencyAnalyzer::default().get_name().into_owned();
+        let has = |config: &AnalyzerConfig| {
+            Harness::new_with_config(config, &metadata)
+                .get_metadata()
+                .analyzers
+                .iter()
+                .any(|a| a.name == expected)
+        };
+        assert!(has(&AnalyzerConfig {
+            cell_consistency: true,
+            ..Default::default()
+        }));
+        assert!(!has(&AnalyzerConfig {
+            cell_consistency: false,
+            ..Default::default()
+        }));
+    }
+
+    #[test]
+    fn test_analysis_row_deserialize_old_format() {
+        let row: AnalysisRow = serde_json::from_value(json!({
+            "packet_timestamp": "2023-01-01T00:00:00+00:00",
+            "skipped_message_reason": null,
+            "events": [
+                {
+                    "event_type": { "type": "QualitativeWarning", "severity": "High" },
+                    "message": "Test warning"
+                },
+                {
+                    "event_type": { "type": "Informational" },
+                    "message": "Test info"
+                },
+                null
+            ]
+        }))
+        .unwrap();
+
+        assert_eq!(row.events[0].as_ref().unwrap().event_type, EventType::High);
+        assert_eq!(
+            row.events[1].as_ref().unwrap().event_type,
+            EventType::Informational
+        );
+        assert!(row.events[2].is_none());
+    }
+
+    #[test]
+    fn test_analysis_row_deserialize_new_format() {
+        let row: AnalysisRow = serde_json::from_value(json!({
+            "packet_timestamp": "2023-01-01T00:00:00+00:00",
+            "skipped_message_reason": null,
+            "events": [
+                { "event_type": "High", "message": "Test warning" },
+                { "event_type": "Informational", "message": "Test info" },
+                null
+            ]
+        }))
+        .unwrap();
+
+        assert_eq!(row.events[0].as_ref().unwrap().event_type, EventType::High);
+        assert_eq!(
+            row.events[1].as_ref().unwrap().event_type,
+            EventType::Informational
+        );
+        assert!(row.events[2].is_none());
+    }
+
+    use crate::analysis::no_nas_messages::NoNasMessagesAnalyzer;
+    use crate::diag::diaglog::{LogBody, Nas4GMessageDirection, Timestamp};
+
+    fn log_message(ts: u64, body: LogBody) -> Message {
+        Message::Log {
+            pending_msgs: 0,
+            outer_length: 0,
+            inner_length: 0,
+            log_type: 0,
+            timestamp: Timestamp { ts },
+            body,
+        }
+    }
+
+    // T-OR-124: a complete LTE MAC RACH attempt becomes a GsmtapType::LteMacFramed
+    // message, which is intentionally not an RRC/NAS information element. It must
+    // be dropped WITHOUT a skip reason (so it stops counting as an unsupported
+    // skip in rayhunter-check), not recorded as a skipped-with-reason packet.
+    #[test]
+    fn lte_mac_framed_is_not_a_counted_skip() {
+        use crate::diag::diaglog::mac;
+        use crate::test_util::unhexlify;
+        use deku::prelude::*;
+        // Same SCAT fixture the gsmtap::mac tests use for a complete RACH attempt
+        // (packet[0]); it yields a LteMacFramed GSMTAP message.
+        let (_sz, mut reader) = unhexlify(
+            "0101a06906022400010001071BFF98FF000001231A0400181C010007000600465C80BD0648000000",
+        );
+        let packet = mac::Packet::from_reader_with_ctx(&mut reader, ()).unwrap();
+        let mut harness = Harness::new();
+        let row = harness
+            .analyze_qmdl_message(Ok(log_message(0, LogBody::LteMacRachResponse { packet })));
+        assert!(
+            row.skipped_message_reason.is_none(),
+            "LteMacFramed must not be a counted (reasoned) skip: {:?}",
+            row.skipped_message_reason
+        );
+    }
+
+    // The upper 48 bits of a Timestamp tick every 1.25ms (see
+    // Timestamp::to_datetime), so N * 800 ticks == N seconds.
+    const FIVE_MINUTES_TS: u64 = 240_000 << 16;
+    // Just under 5 minutes: close enough to the boundary that the final,
+    // sub-threshold hop won't be treated as a forward-jump discontinuity.
+    const ALMOST_FIVE_MINUTES_TS: u64 = 239_200 << 16;
+
+    #[test]
+    fn test_parsed_message_updates_timestamp_without_changing_event_count() {
+        let mut harness = Harness::new();
+        harness.add_analyzer(Box::new(NoNasMessagesAnalyzer::new()));
+
+        let row =
+            harness.analyze_qmdl_message(Ok(log_message(0, LogBody::IpTraffic { msg: vec![] })));
+        assert!(row.events.iter().all(|event| event.is_none()));
+
+        let row = harness.analyze_qmdl_message(Ok(log_message(
+            ALMOST_FIVE_MINUTES_TS,
+            LogBody::IpTraffic { msg: vec![] },
+        )));
+        assert!(row.events.iter().all(|event| event.is_none()));
+
+        let nas = log_message(
+            FIVE_MINUTES_TS,
+            LogBody::Nas4GMessage {
+                log_type: 0xb0ec,
+                direction: Nas4GMessageDirection::Downlink,
+                ext_header_version: 0,
+                rrc_rel: 0,
+                rrc_version_minor: 0,
+                rrc_version_major: 0,
+                msg: vec![0x07, 0x55, 0x01],
+            },
+        );
+        let row = harness.analyze_qmdl_message(Ok(nas));
+        assert_eq!(row.events.len(), 1);
+        assert!(row.events.iter().all(|event| event.is_none()));
+    }
+
+    #[test]
+    fn test_skipped_packet_timestamp_event_includes_packet_suffix() {
+        let mut harness = Harness::new();
+        harness.add_analyzer(Box::new(NoNasMessagesAnalyzer::new()));
+
+        let row =
+            harness.analyze_qmdl_message(Ok(log_message(0, LogBody::IpTraffic { msg: vec![] })));
+        assert!(row.events.iter().all(|event| event.is_none()));
+
+        let row = harness.analyze_qmdl_message(Ok(log_message(
+            ALMOST_FIVE_MINUTES_TS,
+            LogBody::IpTraffic { msg: vec![] },
+        )));
+        assert!(row.events.iter().all(|event| event.is_none()));
+
+        let row = harness.analyze_qmdl_message(Ok(log_message(
+            FIVE_MINUTES_TS,
+            LogBody::IpTraffic { msg: vec![] },
+        )));
+        let event = row.events[0].as_ref().expect("expected a warning event");
+        assert!(event.message.ends_with(" (packet 3)"));
+    }
+
+    // A test analyzer that echoes an ML1 measurement back as an event, so a test
+    // can observe that report_measurement was dispatched with the decoded cell.
+    struct MeasurementEcho;
+    impl Analyzer for MeasurementEcho {
+        fn get_name(&self) -> Cow<'_, str> {
+            Cow::from("measurement echo")
+        }
+        fn get_description(&self) -> Cow<'_, str> {
+            Cow::from("test analyzer that echoes ML1 measurements")
+        }
+        fn get_version(&self) -> u32 {
+            0
+        }
+        fn analyze_information_element(
+            &mut self,
+            _ie: &InformationElement,
+            _packet_num: usize,
+            _timestamp: DateTime<FixedOffset>,
+        ) -> Option<Event> {
+            None
+        }
+        fn report_measurement(
+            &mut self,
+            measurement: &Ml1Measurement,
+            _packet_num: usize,
+            _timestamp: DateTime<FixedOffset>,
+        ) -> Option<Event> {
+            let message = match measurement {
+                Ml1Measurement::ServingCell(c) => format!("serving pci {}", c.pci),
+                Ml1Measurement::NeighborCells(n) => format!("{} neighbors", n.cells.len()),
+            };
+            Some(Event {
+                event_type: EventType::Informational,
+                message,
+            })
+        }
+    }
+
+    use crate::analysis::test_util::{ML1_NEIGHBOR_V4, ML1_SERVING_V4, ml1_log_body};
+
+    fn ml1_serving_body() -> LogBody {
+        ml1_log_body(0xb17f, ML1_SERVING_V4)
+    }
+
+    fn ml1_neighbor_body() -> LogBody {
+        ml1_log_body(0xb180, ML1_NEIGHBOR_V4)
+    }
+
+    #[test]
+    fn ml1_measurement_log_reaches_report_measurement() {
+        let mut harness = Harness::new();
+        harness.add_analyzer(Box::new(MeasurementEcho));
+
+        // An ML1 serving-cell log is dispatched to report_measurement with the
+        // decoded PCI, not reported as a skipped/unparsed packet.
+        let row = harness.analyze_qmdl_message(Ok(log_message(0, ml1_serving_body())));
+        let event = row.events[0]
+            .as_ref()
+            .expect("expected a measurement event");
+        assert!(
+            event.message.contains("serving pci 214"),
+            "{}",
+            event.message
+        );
+
+        // A non-ML1 log must NOT reach report_measurement.
+        let row =
+            harness.analyze_qmdl_message(Ok(log_message(0, LogBody::IpTraffic { msg: vec![] })));
+        assert!(row.events.iter().all(|event| event.is_none()));
+    }
+
+    #[test]
+    fn ml1_measurement_logs_still_advance_time_based_analyzers() {
+        // Before measurements were plumbed, an ML1 log reached time-based
+        // analyzers via report_skipped_packet. The measurement dispatch must not
+        // regress that: feeding only ML1 logs across the 5-minute threshold must
+        // still make NoNasMessagesAnalyzer fire (its clock was ticked).
+        let mut harness = Harness::new();
+        harness.add_analyzer(Box::new(NoNasMessagesAnalyzer::new()));
+
+        assert!(
+            harness
+                .analyze_qmdl_message(Ok(log_message(0, ml1_serving_body())))
+                .events
+                .iter()
+                .all(|e| e.is_none())
+        );
+        assert!(
+            harness
+                .analyze_qmdl_message(Ok(log_message(ALMOST_FIVE_MINUTES_TS, ml1_serving_body())))
+                .events
+                .iter()
+                .all(|e| e.is_none())
+        );
+        let row =
+            harness.analyze_qmdl_message(Ok(log_message(FIVE_MINUTES_TS, ml1_serving_body())));
+        assert!(
+            row.events[0].is_some(),
+            "NoNasMessagesAnalyzer should warn after 5 min of ML1-only packets"
+        );
+    }
+
+    #[test]
+    fn ml1_neighbor_log_reaches_report_measurement() {
+        let mut harness = Harness::new();
+        harness.add_analyzer(Box::new(MeasurementEcho));
+        let row = harness.analyze_qmdl_message(Ok(log_message(0, ml1_neighbor_body())));
+        let event = row.events[0]
+            .as_ref()
+            .expect("expected a measurement event");
+        assert!(event.message.contains("1 neighbors"), "{}", event.message);
+    }
+
+    // An analyzer that OVERRIDES report_measurement handles the ML1 packet once;
+    // the default report_skipped_packet delegation does not also fire for it.
+    struct CountingMeasurement {
+        measurements: Arc<AtomicUsize>,
+        skips: Arc<AtomicUsize>,
+    }
+    impl Analyzer for CountingMeasurement {
+        fn get_name(&self) -> Cow<'_, str> {
+            Cow::from("counting measurement")
+        }
+        fn get_description(&self) -> Cow<'_, str> {
+            Cow::from("test analyzer")
+        }
+        fn get_version(&self) -> u32 {
+            0
+        }
+        fn analyze_information_element(
+            &mut self,
+            _ie: &InformationElement,
+            _packet_num: usize,
+            _timestamp: DateTime<FixedOffset>,
+        ) -> Option<Event> {
+            None
+        }
+        fn report_skipped_packet(&mut self, _timestamp: DateTime<FixedOffset>) -> Option<Event> {
+            self.skips.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+        fn report_measurement(
+            &mut self,
+            _measurement: &Ml1Measurement,
+            _packet_num: usize,
+            _timestamp: DateTime<FixedOffset>,
+        ) -> Option<Event> {
+            self.measurements.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+    }
+
+    #[test]
+    fn overriding_report_measurement_handles_ml1_packet_once() {
+        let measurements = Arc::new(AtomicUsize::new(0));
+        let skips = Arc::new(AtomicUsize::new(0));
+        let mut harness = Harness::new();
+        harness.add_analyzer(Box::new(CountingMeasurement {
+            measurements: measurements.clone(),
+            skips: skips.clone(),
+        }));
+        harness.analyze_qmdl_message(Ok(log_message(0, ml1_serving_body())));
+        assert_eq!(
+            measurements.load(Ordering::Relaxed),
+            1,
+            "measurement delivered once"
+        );
+        assert_eq!(
+            skips.load(Ordering::Relaxed),
+            0,
+            "overrider is not also told the packet was skipped"
+        );
+    }
+}
