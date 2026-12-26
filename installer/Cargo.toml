@@ -11,6 +11,10 @@ crate-type = ["rlib"]
 name = "installer"
 path = "src/main.rs"
 
+[features]
+# Bundles only the ARMv7 daemon; other device installers are rejected before connecting.
+tplink-only = []
+
 [dependencies]
 aes = "0.8.4"
 anyhow = "1.0.98"

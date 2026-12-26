@@ -278,6 +278,20 @@ struct Serial {
 }
 
 async fn run(args: Args) -> Result<(), Error> {
+    #[cfg(feature = "tplink-only")]
+    if !matches!(
+        &args.command,
+        Command::Tplink(_)
+            | Command::Util(Util {
+                command: UtilSubCommand::TplinkStartTelnet(_)
+                    | UtilSubCommand::TplinkShell(_)
+                    | UtilSubCommand::TplinkSendFile(_)
+            })
+    ) {
+        anyhow::bail!(
+            "This package supports TP-Link only. Use the upstream installer for other devices."
+        );
+    }
     match args.command {
         Command::Tmobile(args) => tmobile::install(args).await.context("Failed to install rayhunter on the Tmobile TMOHS1. Make sure your computer is connected to the hotspot using USB tethering or WiFi.")?,
         #[cfg(not(target_os = "android"))]

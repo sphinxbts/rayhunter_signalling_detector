@@ -19,6 +19,7 @@
 
 - [x] **A1** Pin the EFF tag and all three donor commit SHAs in `docs/porting.md`. Record source licenses, notices, patch dependencies and differences from the base. Resolve compatibility before importing code. Check for features already present upstream.
 - [ ] **A2** Run upstream tests, build the web UI and cross-build the stripped ARMv7 daemon using the pinned release’s instructions. Record exact commands, toolchain versions, binary size and checksums. Save a known-good rollback build.
+  - [x] Compile the current M7350 development-profile ARMv7 daemon and static Linux x64 TP-Link-only installer; verify archive and embedded payload. See [build and installation](m7350-install-build.md).
 - [ ] **A3** Confirm model and firmware before device work. Preserve the TP-Link battery, display, storage and startup paths. Test a cold reboot, config migration, display restoration, low storage, missing SD card and recording restart. A failed recording must visibly show “Paused” or “Unavailable”.
 - [ ] **A4** Review the installer for the persistent unauthenticated root Telnet service reported on v8. Preserve a tested recovery path and independent daemon startup. Verify after reboot that no unauthenticated management shell remains, administration is access-controlled and the management UI is unavailable over cellular WAN.
 

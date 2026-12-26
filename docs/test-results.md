@@ -74,3 +74,29 @@ No final ARMv7 build, physical rotation/disk/SD tests, network privacy
 audit or real M7350 detector accuracy was performed. Successful LPP fixes
 remain unknown until full payload validation. See
 [location-incidents-privacy.md](location-incidents-privacy.md).
+
+
+## M7350 install package (development firmware profile)
+
+Date: 2026-12-26. Source detector content: E/F commit
+`d1e059796f1adf9656eae9434dcb4099055b5b47`; this follow-up adds
+TP-Link installer packaging and interactive cleanup confirmation.
+Rust 1.98.0 (88d9e12ae 2026-08-18), Cargo.lock retained.
+The prior web build is included in the newly cross-built daemon.
+
+- `cargo build-daemon-firmware-devel --locked`: passed.
+- `FILE_RAYHUNTER_DAEMON=<stripped ARM binary> cargo build --locked -p installer --bin installer --target x86_64-unknown-linux-musl --profile firmware-devel --features tplink-only`: passed.
+- Both executables stripped with the pinned Rust toolchain's rust-objcopy.
+- ARM file: ELF32 ARM EABI5 hard-float, static, stripped; 9,221,624 bytes.
+  SHA-256 `5fe4ca9f16ebe631924bf97c49ec5bcbbb094d176b1cc8c905ed4a998443f455`.
+- Installer: ELF64 x86-64 static PIE, stripped.
+  SHA-256 `86af785216a41ad6aa1c3c97a82615bb4c8bcad9c2c181b591e5e2efd511f367`.
+- Installer version/help: passed. An unrelated-device command and a noninteractive
+  TP-Link command were rejected before network activity. The full ARM payload
+  matched byte-for-byte inside the final stripped installer.
+- ZIP integrity and internal SHA-256 verification: passed.
+  ZIP SHA-256 `6e156fa96c78c43e35a63027c533a5222a2b21d4ea1e9561d7d344b33b598ba4`.
+- The standard post-quantum TLS firmware profile needs an external ARM musl
+  cross compiler and remains unbuilt locally. No physical router accessed.
+  Stock setup, port-trigger removal, post-reboot Telnet closure, WAN restriction,
+  recording, recovery and rollback remain unverified.

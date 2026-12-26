@@ -1,3 +1,4 @@
+use std::io::IsTerminal;
 use std::net::SocketAddr;
 use std::str::FromStr;
 use std::time::Duration;
@@ -33,16 +34,51 @@ pub async fn main_tplink(
         data_dir,
     }: InstallTpLink,
 ) -> Result<(), Error> {
-    let is_v3 = start_telnet(&admin_ip).await?;
-    tplink_run_install(
-        skip_sdcard,
-        admin_ip,
-        sdcard_path,
-        is_v3,
-        reset_config,
-        data_dir,
-    )
-    .await
+    #[cfg(feature = "tplink-only")]
+    if !std::io::stdin().is_terminal() {
+        anyhow::bail!(
+            "Run the TP-Link installer interactively in a terminal; cleanup confirmation is required."
+        );
+    }
+    println!(
+        "Install only on your own isolated TP-Link. The stock installer uses temporary unauthenticated root access. On v4+ a legacy port trigger can persist; remove rayhunter-root before reconnecting other clients."
+    );
+    let result = async {
+        let is_v3 = start_telnet(&admin_ip).await?;
+        tplink_run_install(
+            skip_sdcard,
+            admin_ip,
+            sdcard_path,
+            is_v3,
+            reset_config,
+            data_dir,
+        )
+        .await
+    }
+    .await;
+    if result.is_err() {
+        println!(
+            "Installation incomplete: if rayhunter-root was created, remove it in the TP-Link administration UI, then reboot and verify TCP/23 is closed. Preserve rayhunter-daemon for startup."
+        );
+    }
+    result
+}
+
+fn confirm_local_step(message: &str, expected: &str) -> Result<(), Error> {
+    println!("{message}");
+    if !std::io::stdin().is_terminal() {
+        anyhow::bail!(
+            "Interactive terminal confirmation required; no automatic security confirmation."
+        );
+    }
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if answer.trim() != expected {
+        anyhow::bail!(
+            "Confirmation not given. Follow the cleanup instructions before reconnecting the device."
+        );
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -54,7 +90,9 @@ pub async fn start_telnet(admin_ip: &str) -> Result<bool, Error> {
     let client = reqwest::Client::new();
     let addr = SocketAddr::from_str(&format!("{admin_ip}:23")).unwrap();
 
-    println!("Launching telnet on the device");
+    println!(
+        "Launching telnet on the device. If a legacy rayhunter-root trigger is present, remove it after installation/recovery, reboot and check TCP/23 is closed."
+    );
 
     for endpoint in [
         // TP-Link M7350 v3
@@ -236,8 +274,23 @@ async fn tplink_run_install(
         .await?;
     }
 
+    // Also check legacy installations misidentified as v3; the firmware version
+    // is inferred from a shell probe, not hardware metadata.
+    if !is_v3 {
+        confirm_local_step(
+            &format!(
+                "Files installed. Open the router's NORMAL administration UI at http://{admin_ip}, not the installer proxy. Under Settings > NAT Settings > Port Triggers, delete every rayhunter-root entry, retain rayhunter-daemon, and verify the changes were saved. Type REMOVED once done. If deletion is not possible, disconnect other clients and do not deploy."
+            ),
+            "REMOVED",
+        )?;
+    }
+    if is_v3 {
+        println!(
+            "If your firmware has a Port Triggers settings page, check that rayhunter-root is absent even when this installer detected v3."
+        );
+    }
     println!(
-        "Done. Rebooting device. After it's started up again, check out the web interface at http://{admin_ip}:8080"
+        "Rebooting device. After reboot, verify Rayhunter starts at http://{admin_ip}:8080, TCP/23 is closed and management is restricted to trusted local access. A successful install is not a security certification."
     );
 
     telnet_send_command(addr, "reboot", "exit code 0", true).await?;
@@ -299,17 +352,16 @@ async fn handler(state: State<AppState>, mut req: Request) -> Result<Response, S
             console.log("rayhunter: first request succeeded, stopping rayhunter poll loop");
             window.clearInterval(rayhunterPoll);
 
-            // PTModel.add actually does not wait for the request to finsh.
-            // Do not persist the installer root shell across reboot.
-            // The temporary setup session is still used by start_telnet().
-            // Existing installations may have a legacy rayhunter-root rule;
-            // migration and recovery must be verified on each hardware revision.
+            // Original Rayhunter installation needs the second port trigger to open the
+            // installation shell. The CLI requires explicit consent before this proxy
+            // runs and manual removal confirmation before reboot.
             await rayhunterSleep(1000);
+            Globals.models.PTModel.add({applicationName: "rayhunter-root", enableState: 1, entryId: 2, openPort: "2402", openProtocol: "TCP", triggerPort: "$(busybox telnetd -l /bin/sh &)", triggerProtocol: "TCP"});
 
             // Do not use alert(), instead replace page with success message. Using alert() will
             // block the event loop in such a way that any background promises are blocked from
             // progress too. For example: The HTTP requests to register our port triggers!
-            document.body.innerHTML = "<h1>Success! You can go back to the rayhunter installer.</h1>";
+            document.body.innerHTML = "<h1>Setup request sent. Return to the installer. Remove the rayhunter-root port trigger in the router administration UI before reboot.</h1>";
         }, 1000);
         });"#);
         response = Response::from_parts(parts, Body::from(Bytes::from(data)));
@@ -322,13 +374,21 @@ async fn handler(state: State<AppState>, mut req: Request) -> Result<Response, S
 async fn tplink_launch_telnet_v5(admin_ip: &str) -> Result<(), Error> {
     let addr = SocketAddr::from_str(&format!("{admin_ip}:23")).unwrap();
 
-    if telnet_send_command(addr, "true", "exit code 0", true)
-        .await
-        .is_ok()
+    if tokio::time::timeout(
+        Duration::from_secs(5),
+        telnet_send_command(addr, "true", "exit code 0", true),
+    )
+    .await
+    .is_ok_and(|result| result.is_ok())
     {
         println!("telnet already appears to be running");
         return Ok(());
     }
+
+    confirm_local_step(
+        "The original TP-Link v4+ installation method creates a root port trigger that can remain active across reboots. Use only on your own isolated device. You must remove rayhunter-root in the normal router administration UI and verify TCP/23 is closed after reboot. Type CONTINUE to authorize this temporary setup step.",
+        "CONTINUE",
+    )?;
 
     let client: HttpProxyClient =
         hyper_util::client::legacy::Client::<(), ()>::builder(TokioExecutor::new())
@@ -355,11 +415,26 @@ async fn tplink_launch_telnet_v5(admin_ip: &str) -> Result<(), Error> {
 
     let handle = tokio::spawn(async move { axum::serve(listener, app).await });
 
-    while telnet_send_command(addr, "true", "exit code 0", true)
-        .await
-        .is_err()
-    {
-        sleep(Duration::from_millis(1000)).await;
+    let wait = tokio::time::timeout(Duration::from_secs(300), async {
+        loop {
+            if tokio::time::timeout(
+                Duration::from_secs(5),
+                telnet_send_command(addr, "true", "exit code 0", true),
+            )
+            .await
+            .is_ok_and(|result| result.is_ok())
+            {
+                break;
+            }
+            sleep(Duration::from_millis(1000)).await;
+        }
+    })
+    .await;
+    if wait.is_err() {
+        handle.abort();
+        anyhow::bail!(
+            "Timed out waiting for installation shell. Remove rayhunter-root if present, then reboot before reconnecting other clients."
+        );
     }
 
     // give the JavaScript code some additional time to run and persist the port triggers.
