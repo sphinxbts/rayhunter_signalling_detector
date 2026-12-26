@@ -43,11 +43,15 @@ impl SessionTracker {
                 if !self.sessions.contains_key(&session_id) && self.sessions.len() < 128 {
                     self.sessions.insert(session_id, complete_coverage);
                 } else if !complete_coverage {
-                    self.sessions.remove(&session_id);
+                    if let Some(eligible) = self.sessions.get_mut(&session_id) {
+                        *eligible = false;
+                    }
                 }
             }
             Observation::Service => {
-                if let Some(eligible) = self.sessions.get_mut(&session_id) { *eligible = false; }
+                if let Some(eligible) = self.sessions.get_mut(&session_id) {
+                    *eligible = false;
+                }
             }
             Observation::ExplicitAbort => {
                 if self.sessions.remove(&session_id) == Some(true) && complete_coverage {
@@ -97,6 +101,26 @@ mod tests {
         );
         assert_eq!(
             t.observe(2, Observation::ExplicitAbort, true),
+            Verdict::Inconclusive
+        );
+    }
+
+    #[test]
+    fn service_evidence_survives_repeated_page_and_capacity_is_bounded() {
+        let mut t = SessionTracker::default();
+        t.observe(1, Observation::AttributedIncoming, true);
+        t.observe(1, Observation::Service, true);
+        t.observe(1, Observation::AttributedIncoming, true);
+        assert_eq!(
+            t.observe(1, Observation::ExplicitAbort, true),
+            Verdict::Inconclusive
+        );
+        for n in 0..1024 {
+            t.observe(n, Observation::AttributedIncoming, true);
+        }
+        assert_eq!(t.sessions.len(), 128);
+        assert_eq!(
+            t.observe(1023, Observation::ExplicitAbort, true),
             Verdict::Inconclusive
         );
     }

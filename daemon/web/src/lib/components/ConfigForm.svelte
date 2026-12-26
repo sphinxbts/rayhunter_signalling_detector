@@ -584,7 +584,11 @@
                         Analyzer Heuristic Settings
                     </h3>
                     <div class="space-y-3">
-                        <p class="text-sm text-gray-600">Experimental detectors are unverified on TP-Link hardware. Null paging and IMS SMS are unavailable on the current capture path. No alerts does not establish coverage.</p>
+                        <p class="text-sm text-gray-600">
+                            Experimental detectors are unverified on TP-Link hardware. Null paging
+                            and IMS SMS are unavailable on the current capture path. No alerts does
+                            not establish coverage.
+                        </p>
                         <CheckboxField
                             id="nas_reject_identity"
                             label="NAS rejection / identity (experimental)"

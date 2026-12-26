@@ -17,7 +17,7 @@
 
 ## A · P0 — Establish a reproducible TP-Link baseline
 
-- [ ] **A1** Pin the EFF tag and all three donor commit SHAs in `docs/porting.md`. Record source licenses, notices, patch dependencies and differences from the base. Resolve compatibility before importing code. Check for features already present upstream.
+- [x] **A1** Pin the EFF tag and all three donor commit SHAs in `docs/porting.md`. Record source licenses, notices, patch dependencies and differences from the base. Resolve compatibility before importing code. Check for features already present upstream.
 - [ ] **A2** Run upstream tests, build the web UI and cross-build the stripped ARMv7 daemon using the pinned release’s instructions. Record exact commands, toolchain versions, binary size and checksums. Save a known-good rollback build.
 - [ ] **A3** Confirm model and firmware before device work. Preserve the TP-Link battery, display, storage and startup paths. Test a cold reboot, config migration, display restoration, low storage, missing SD card and recording restart. A failed recording must visibly show “Paused” or “Unavailable”.
 - [ ] **A4** Review the installer for the persistent unauthenticated root Telnet service reported on v8. Preserve a tested recovery path and independent daemon startup. Verify after reboot that no unauthenticated management shell remains, administration is access-controlled and the management UI is unavailable over cellular WAN.
@@ -26,8 +26,8 @@
 
 ## B · P0 — Establish what the modem can actually observe
 
-- [ ] **B1** Trace QMDL → DIAG → GSMTAP → [information elements](https://github.com/EFForg/rayhunter/blob/main/lib/src/analysis/information_element.rs) → [analyzer registry](https://github.com/EFForg/rayhunter/blob/main/lib/src/analysis/analyzer.rs) → reports. Identify discarded direction, timestamps, session identifiers and capture gaps. Preserve only required metadata.
-- [ ] **B2** Create `docs/coverage.md` with one row per firmware, radio technology and transport. Record the input, decoder, positive fixture, negative fixture, device evidence and missing fields. Use **untested**, **fixture only**, **device verified** or **unavailable**. A quiet recording alone establishes no coverage.
+- [x] **B1** Trace QMDL → DIAG → GSMTAP → [information elements](https://github.com/EFForg/rayhunter/blob/main/lib/src/analysis/information_element.rs) → [analyzer registry](https://github.com/EFForg/rayhunter/blob/main/lib/src/analysis/analyzer.rs) → reports. Identify discarded direction, timestamps, session identifiers and capture gaps. Preserve only required metadata.
+- [x] **B2** Create `docs/coverage.md` with one row per firmware, radio technology and transport. Record the input, decoder, positive fixture, negative fixture, device evidence and missing fields. Use **untested**, **fixture only**, **device verified** or **unavailable**. A quiet recording alone establishes no coverage.
 - [ ] **B3** Check the following evidence on authorized, sanitized captures. Add missing decoders only for observable data. Treat legacy circuit-switched SMS, LTE NAS SMS and IMS SMS as separate transports. Leave IMS unavailable unless the modem exposes sufficient decoded metadata.
 - [ ] **B4** Build an offline replay harness using the production analyzer path. Include synthetic vectors and independently labeled, sanitized captures. Assert event ID, direction, severity, evidence references and expected count. Label simulated data in every output.
 
@@ -42,10 +42,10 @@
 
 ## C · P1 — Implement SnoopSnitch-style silent SMS detection
 
-- [ ] **C1** Add `silent_sms` in the shared Rust analysis library. Extract direction, SMS type, TP-PID, TP-DCS, optional port and message length where available. Keep SMS bodies, phone numbers and full subscriber identifiers out of events and notifications.
-- [ ] **C2** Classify a valid inbound SMS-DELIVER with TP-PID `0x40` as **Type 0 SMS observed**. Apply the inbound check to every rule. Distinguish Type 0 from Class 0 flash SMS. Verify against [3GPP TS 23.040 §9.2.3.9](https://www.etsi.org/deliver/etsi_ts/123000_123099/123040/16.00.00_60/ts_123040v160000p.pdf).
+- [x] **C1** Add `silent_sms` in the shared Rust analysis library. Extract direction, SMS type, TP-PID, TP-DCS, optional port and message length where available. Keep SMS bodies, phone numbers and full subscriber identifiers out of events and notifications.
+- [x] **C2** Classify a valid inbound SMS-DELIVER with TP-PID `0x40` as **Type 0 SMS observed**. Apply the inbound check to every rule. Distinguish Type 0 from Class 0 flash SMS. Verify against [3GPP TS 23.040 §9.2.3.9](https://www.etsi.org/deliver/etsi_ts/123000_123099/123040/16.00.00_60/ts_123040v160000p.pdf).
 - [ ] **C3** Compare against the donor SQL. Test its DCS 192–207 range, destination-port 5499 exception and short port-2948 messages separately. Preserve a Type 0 observation even if a notification is suppressed. Give message-waiting, WAP Push and binary/OTA events separate labels. Document intentional differences, including the SQL AND/OR precedence issue.
-- [ ] **C4** Deduplicate retransmissions within a bounded transaction window. Keep independent deliveries distinct. Handle malformed, truncated, missing-port and unknown-direction inputs without a crash or a confirmed alert.
+- [x] **C4** Deduplicate retransmissions within a bounded transaction window. Keep independent deliveries distinct. Handle malformed, truncated, missing-port and unknown-direction inputs without a crash or a confirmed alert.
 
 **Pass when** a valid inbound Type 0 fixture yields one event, a duplicate yields no extra event, and a separate delivery yields a second event. Ordinary SMS, outgoing SMS, flash SMS, voicemail indicators alone and malformed data produce zero Type 0 alerts. A Type 0 message alone does not establish intent.
 
@@ -62,7 +62,7 @@
 
 - [ ] **E1** Port [LPP](https://github.com/sphinxbts/rayhunter_LPP/blob/main/lib/src/analysis/lpp.rs) with independent `lpp_location_request` and `lpp_location_tracking` toggles. Distinguish a request, periodic reporting requested, report observed and error/decline. Count successful reports separately from requests. Group by initiator and transaction ID. Preserve response evidence after deduplication. Test transaction reuse, malformed prefixes, capabilities and assistance data.
 - [ ] **E2** Port [RRLP](https://github.com/sphinxbts/rayhunter_LPP/blob/main/lib/src/analysis/rrlp.rs) behind a 2G coverage check. Replay the donor reference vectors. Verify that unsupported radio modes show unavailable.
-- [ ] **E3** Port Orbic test helpers and required parser changes first. Review patches 0006–0017 for NAS rejection, authentication failure, NAS/RRC null integrity, permanent identity exposure, inter-RAT downgrade and IMSI paging. Reconcile overlapping EFF detectors and configuration keys.
+- [x] **E3** Port Orbic test helpers and required parser changes first. Review patches 0006–0017 for NAS rejection, authentication failure, NAS/RRC null integrity, permanent identity exposure, inter-RAT downgrade and IMSI paging. Reconcile overlapping EFF detectors and configuration keys.
 - [ ] **E4** Review patches 0018–0024 for measurements, cell identity consistency, false-positive fixes and DIAG profiles. Verify measurements exist on TP-Link. Add capture-profile warnings when a selected profile disables evidence required by an analyzer.
 - [ ] **E5** Run each donor’s positive and benign cases through the same replay harness. Confirm one logical incident per transaction even when two analyzers describe it. Preserve individual observations for review.
 

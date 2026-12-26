@@ -1,3 +1,11 @@
+# Rayhunter Signalling Detector — experimental TP-Link fork
+
+This private development project combines EFF Rayhunter v0.13.0 with portable Orbic-Rayhunter detectors, LPP/RRLP positioning detection, and an experimental LTE Type 0 SMS analyzer. The null-paging session classifier currently has no validated live modem adapter. New analyzers default to disabled. See [coverage](docs/coverage.md), [source attribution](docs/porting.md), [implementation status](docs/STATUS.md) and [checklist](docs/TODO.md).
+
+**Do not install on a production hotspot yet.** Build tests cannot establish real-world detection or post-install recovery; no physical hardware was used. SS7 core-network visibility is not claimed. The monitored device is the hotspot modem itself.
+
+## Upstream README (EFF Rayhunter)
+
 # Rayhunter
 ![Tests](https://github.com/EFForg/rayhunter/actions/workflows/main.yml/badge.svg)
 

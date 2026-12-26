@@ -14,12 +14,18 @@ pub enum SmsKind {
     TypeZero,
     MessageWaiting,
     Flash,
+    WapPush,
+    PortAddressed,
     Other,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SmsMetadata {
     pub kind: SmsKind,
+    pub pid: u8,
+    pub dcs: u8,
+    pub destination_port: Option<u16>,
+    pub user_data_octets: usize,
     // Hash of complete NAS message only for local bounded retransmission dedup.
     fingerprint: u64,
 }
@@ -39,7 +45,7 @@ fn lv<'a>(data: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(value)
 }
 
-fn classify_deliver(tpdu: &[u8]) -> Option<SmsKind> {
+fn classify_deliver(tpdu: &[u8]) -> Option<(SmsKind, u8, u8, Option<u16>, usize)> {
     let first = *tpdu.first()?;
     if first & 0x03 != 0 {
         return None; // SMS-DELIVER only
@@ -77,15 +83,41 @@ fn classify_deliver(tpdu: &[u8]) -> Option<SmsKind> {
     if first & 0x40 != 0 && (user_data.is_empty() || usize::from(user_data[0]) + 1 > octets) {
         return None;
     }
-    if pid == 0x40 {
-        Some(SmsKind::TypeZero)
-    } else if (0xc0..=0xef).contains(&dcs) {
-        Some(SmsKind::MessageWaiting)
-    } else if (dcs < 0x40 && dcs & 0x13 == 0x10) || (0xf0..=0xf7).contains(&dcs) && dcs & 3 == 0 {
-        Some(SmsKind::Flash)
-    } else {
-        Some(SmsKind::Other)
+    let mut destination_port = None;
+    if first & 0x40 != 0 {
+        let mut header = user_data.get(1..=usize::from(user_data[0]))?;
+        while !header.is_empty() {
+            let (&tag, rest) = header.split_first()?;
+            let (&len, rest) = rest.split_first()?;
+            let (value, next) = rest.split_at_checked(usize::from(len))?;
+            header = next;
+            let port = match (tag, value) {
+                (4, [destination, _]) => Some(u16::from(*destination)),
+                (5, [hi, lo, _, _]) => Some(u16::from_be_bytes([*hi, *lo])),
+                (4 | 5, _) => return None,
+                _ => None,
+            };
+            if let Some(port) = port {
+                if destination_port.replace(port).is_some() {
+                    return None;
+                }
+            }
+        }
     }
+    let kind = if pid == 0x40 {
+        SmsKind::TypeZero
+    } else if (0xc0..=0xef).contains(&dcs) {
+        SmsKind::MessageWaiting
+    } else if (dcs < 0x40 && dcs & 0x13 == 0x10) || (0xf0..=0xf7).contains(&dcs) && dcs & 3 == 0 {
+        SmsKind::Flash
+    } else if destination_port == Some(2948) {
+        SmsKind::WapPush
+    } else if destination_port.is_some() {
+        SmsKind::PortAddressed
+    } else {
+        SmsKind::Other
+    };
+    Some((kind, pid, dcs, destination_port, octets))
 }
 
 /// Caller must have independently established downlink direction.
@@ -108,11 +140,15 @@ pub fn decode_dl_nas(nas: &[u8]) -> Option<SmsMetadata> {
     if !rp_rest.is_empty() {
         return None;
     }
-    let kind = classify_deliver(tpdu)?;
+    let (kind, pid, dcs, destination_port, user_data_octets) = classify_deliver(tpdu)?;
     let mut hash = DefaultHasher::new();
     nas.hash(&mut hash);
     Some(SmsMetadata {
         kind,
+        pid,
+        dcs,
+        destination_port,
+        user_data_octets,
         fingerprint: hash.finish(),
     })
 }
@@ -143,7 +179,21 @@ impl Analyzer for SilentSmsAnalyzer {
             return None;
         };
         if sms.kind != SmsKind::TypeZero {
-            return None;
+            return match sms.kind {
+                SmsKind::MessageWaiting => Some(Event {
+                    event_type: EventType::Informational,
+                    message: "SMS message-waiting indicator observed".into(),
+                }),
+                SmsKind::WapPush => Some(Event {
+                    event_type: EventType::Informational,
+                    message: "Port-addressed WAP Push SMS observed".into(),
+                }),
+                SmsKind::PortAddressed => Some(Event {
+                    event_type: EventType::Informational,
+                    message: "Port-addressed SMS observed (content not classified)".into(),
+                }),
+                _ => None,
+            };
         }
         if self.seen.back().is_some_and(|(_, t)| timestamp < *t) {
             self.seen.clear();
@@ -218,5 +268,82 @@ mod tests {
             InformationElement::try_from(&msg),
             Ok(InformationElement::Sms(_))
         ));
+    }
+
+    #[test]
+    fn udh_metadata_does_not_suppress_type_zero() {
+        let make = |pid: u8, port: u16| {
+            let [hi, lo] = port.to_be_bytes();
+            vec![
+                0x40, 0, 0x81, pid, 4, 0x62, 0x21, 0x62, 0, 0, 0, 0, 7, 6, 5, 4, hi, lo, 0, 0,
+            ]
+        };
+        assert_eq!(
+            classify_deliver(&make(0x40, 5499)).unwrap().0,
+            SmsKind::TypeZero
+        );
+        assert_eq!(
+            classify_deliver(&make(0, 2948)).unwrap().0,
+            SmsKind::WapPush
+        );
+        assert_eq!(
+            classify_deliver(&make(0, 5499)).unwrap().0,
+            SmsKind::PortAddressed
+        );
+        let mut malformed = make(0, 2948);
+        malformed[13] = 8;
+        assert!(classify_deliver(&malformed).is_none());
+    }
+
+    #[test]
+    fn synthetic_qmdl_path() {
+        use crate::DeviceMetadata;
+        use crate::analysis::analyzer::{AnalyzerConfig, Harness};
+        use crate::diag::{
+            Message,
+            diaglog::{LogBody, Nas4GMessageDirection, Timestamp},
+        };
+        let config = AnalyzerConfig {
+            silent_sms: true,
+            ..Default::default()
+        };
+        let mut harness = Harness::new_with_config(&config, &DeviceMetadata::default());
+        let log = |payload, direction| Message::Log {
+            pending_msgs: 0,
+            outer_length: 0,
+            inner_length: 0,
+            log_type: 0xb0ec,
+            timestamp: Timestamp { ts: 0 },
+            body: LogBody::Nas4GMessage {
+                log_type: 0xb0ec,
+                direction,
+                ext_header_version: 0,
+                rrc_rel: 0,
+                rrc_version_minor: 0,
+                rrc_version_major: 0,
+                msg: payload,
+            },
+        };
+        let has_sms = |row: crate::analysis::analyzer::AnalysisRow| {
+            row.events.iter().flatten().any(|e| {
+                e.event_type == EventType::Low && e.message.contains("Type 0 SMS observed")
+            })
+        };
+        assert!(has_sms(harness.analyze_qmdl_message(Ok(log(
+            fixture(0x40, 0, 1),
+            Nas4GMessageDirection::Downlink
+        )))));
+        assert!(!has_sms(harness.analyze_qmdl_message(Ok(log(
+            fixture(0x40, 0, 1),
+            Nas4GMessageDirection::Downlink
+        )))));
+        assert!(!has_sms(harness.analyze_qmdl_message(Ok(log(
+            fixture(0, 0, 2),
+            Nas4GMessageDirection::Downlink
+        )))));
+        assert!(!has_sms(harness.analyze_qmdl_message(Ok(log(
+            fixture(0x40, 0, 3),
+            Nas4GMessageDirection::Uplink
+        )))));
     }
 }

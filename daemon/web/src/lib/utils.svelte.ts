@@ -24,7 +24,6 @@ export interface AnalyzerConfig {
     lpp_location_tracking: boolean;
     rrlp_location_request: boolean;
     silent_sms: boolean;
-
 }
 
 export enum enabled_notifications {
