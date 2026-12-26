@@ -11,11 +11,13 @@
         current,
         server_is_recording,
         manager,
+        raw_exports,
     }: {
         entry: ManifestEntry;
         current: boolean;
         server_is_recording: boolean;
         manager: AnalysisManager;
+        raw_exports: boolean;
     } = $props();
 
     // passing `undefined` as the locale uses the browser default
@@ -87,9 +89,13 @@
         </div>
     {/if}
     <div class="flex flex-row justify-between lg:justify-end gap-1 mt-2 overflow-x-auto">
+        {#if raw_exports}
         <DownloadLink url={entry.get_pcap_url()} text="pcap" full_button />
         <DownloadLink url={entry.get_qmdl_url()} text="qmdl" full_button />
         <DownloadLink url={entry.get_zip_url()} text="zip" full_button />
+        {:else}
+            <span class="text-sm">Raw export disabled</span>
+        {/if}
         {#if current}
             <RecordingControls {server_is_recording} />
         {:else}

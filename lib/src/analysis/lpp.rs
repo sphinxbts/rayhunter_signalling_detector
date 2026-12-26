@@ -100,6 +100,7 @@ pub enum LppBody {
 pub struct LppSummary {
     pub transaction: Option<(Initiator, u8)>,
     pub end_transaction: bool,
+    pub sequence_number: Option<u8>,
     pub body: LppBody,
 }
 
@@ -160,10 +161,11 @@ fn read_lpp_prefix(reader: &mut BitReader) -> Option<LppSummary> {
 
     let end_transaction = reader.bit()?;
 
-    if has_sequence_number {
-        // SequenceNumber ::= INTEGER (0..255), fixed eight bits.
-        reader.bits(8)?;
-    }
+    let sequence_number = if has_sequence_number {
+        Some(reader.bits(8)? as u8)
+    } else {
+        None
+    };
 
     if has_acknowledgement {
         // Acknowledgement ::= SEQUENCE { ackRequested BOOLEAN,
@@ -199,6 +201,7 @@ fn read_lpp_prefix(reader: &mut BitReader) -> Option<LppSummary> {
     Some(LppSummary {
         transaction,
         end_transaction,
+        sequence_number,
         body,
     })
 }
@@ -410,201 +413,273 @@ fn read_response_detail(reader: &mut BitReader) -> Option<LppDetailKind> {
 }
 
 /// Which way a NAS message was travelling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Direction {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Direction {
     Downlink,
     Uplink,
 }
 
-/// Watches for the network asking this device where it is.
-pub struct LppLocationRequestAnalyzer {
-    /// Location transactions that have already raised their warning, keyed by
-    /// (initiator, transaction number). Bounded by the key space: at most 512
-    /// entries of a few bytes each. An entry is dropped when its transaction
-    /// ends, so a later transaction reusing the number warns afresh.
-    warned_transactions: HashMap<(Initiator, u8), ()>,
+/// Report only what the prefix/detail decoder actually establishes. Presence
+/// bits are evidence of an indicated field, not proof of its contents or a
+/// successful location fix (this decoder does not parse the full value).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocationKind {
+    Request,
+    PeriodicRequested,
+    EstimateIndicated,
+    MethodReportIndicated,
+    ResponseUnverified,
+    Declined,
+    Error,
+    Abort,
+    Capability,
+    Assistance,
+    UnexpectedDirection,
+    Unreadable,
+    Other,
 }
 
-impl Default for LppLocationRequestAnalyzer {
-    fn default() -> Self {
-        Self::new()
+pub(super) struct LocationInput<'a> {
+    pub summary: Option<LppSummary>,
+    pub kind: LocationKind,
+    pub direction: Direction,
+    pub bytes: &'a [u8],
+    pub method: Option<String>,
+}
+
+pub(super) fn location_input(ie: &InformationElement) -> Option<LocationInput<'_>> {
+    let (bytes, direction) = lpp_container(ie)?;
+    let summary = decode_lpp_prefix(bytes);
+    let detail = decode_lpp_detail(bytes);
+    let mut method = None;
+    use LocationKind as K;
+    let kind = match (summary.as_ref().map(|s| s.body), direction) {
+        (None, _) => K::Unreadable,
+        (Some(LppBody::RequestLocationInformation), Direction::Downlink) => {
+            match detail.map(|d| d.kind) {
+                Some(LppDetailKind::Request {
+                    methods, periodic, ..
+                }) => {
+                    method = Some(methods.describe());
+                    if periodic {
+                        K::PeriodicRequested
+                    } else {
+                        K::Request
+                    }
+                }
+                _ => K::Unreadable,
+            }
+        }
+        (Some(LppBody::ProvideLocationInformation), Direction::Uplink) => {
+            match detail.map(|d| d.kind) {
+                Some(LppDetailKind::Response {
+                    methods,
+                    provided_estimate,
+                    declined,
+                }) => {
+                    method = Some(methods.describe());
+                    if declined {
+                        K::Declined
+                    } else if provided_estimate {
+                        K::EstimateIndicated
+                    } else if methods.any() {
+                        K::MethodReportIndicated
+                    } else {
+                        K::ResponseUnverified
+                    }
+                }
+                _ => K::Unreadable,
+            }
+        }
+        (Some(LppBody::RequestLocationInformation | LppBody::ProvideLocationInformation), _) => {
+            K::UnexpectedDirection
+        }
+        (Some(LppBody::Abort), _) => K::Abort,
+        (Some(LppBody::Error), _) => K::Error,
+        (Some(LppBody::RequestCapabilities | LppBody::ProvideCapabilities), _) => K::Capability,
+        (Some(LppBody::RequestAssistanceData | LppBody::ProvideAssistanceData), _) => K::Assistance,
+        _ => K::Other,
+    };
+    Some(LocationInput {
+        summary,
+        kind,
+        direction,
+        bytes,
+        method,
+    })
+}
+
+impl LocationKind {
+    pub(super) fn severity(self, tracking: bool) -> EventType {
+        match self {
+            Self::PeriodicRequested if tracking => EventType::Medium,
+            Self::Request
+            | Self::PeriodicRequested
+            | Self::EstimateIndicated
+            | Self::MethodReportIndicated => EventType::Low,
+            _ => EventType::Informational,
+        }
+    }
+
+    pub(super) fn reason(self) -> &'static str {
+        match self {
+            Self::Request => "Network requested this device's location over LPP",
+            Self::PeriodicRequested => {
+                "Network requested periodic LPP location reporting (CONTINUOUS reporting requested; no proof of reports)"
+            }
+            Self::EstimateIndicated => {
+                "Uplink LPP location report indicates an estimate field; value and success unverified"
+            }
+            Self::MethodReportIndicated => {
+                "Uplink LPP location report indicates a method-specific response block; value and success unverified"
+            }
+            Self::ResponseUnverified => {
+                "Uplink LPP response observed; no decoded estimate or result indication"
+            }
+            Self::Declined => "This device declined or indicated an error in an LPP response",
+            Self::Error => "LPP protocol error",
+            Self::Abort => "LPP transaction aborted",
+            Self::Capability => "LPP positioning capability exchange",
+            Self::Assistance => "LPP assistance data exchange",
+            Self::UnexpectedDirection => {
+                "LPP location message in unexpected direction; no disclosure inferred"
+            }
+            Self::Unreadable => "LPP message seen, but its type/detail could not be read",
+            Self::Other => "LPP message with no classified location evidence",
+        }
     }
 }
 
+#[derive(Default)]
+struct WarningState {
+    warned: HashMap<(Initiator, u8), (EventType, DateTime<FixedOffset>)>,
+    last_timestamp: Option<DateTime<FixedOffset>>,
+}
+
+impl WarningState {
+    fn event(
+        &mut self,
+        input: &LocationInput<'_>,
+        timestamp: DateTime<FixedOffset>,
+        tracking: bool,
+    ) -> Event {
+        if self.last_timestamp.is_some_and(|last| timestamp < last) {
+            self.warned.clear();
+        }
+        self.last_timestamp = Some(timestamp);
+        self.warned
+            .retain(|_, (_, last)| timestamp.signed_duration_since(*last).num_seconds() < 600);
+        let severity = input.kind.severity(tracking);
+        let mut event_type = severity;
+        let mut note = String::new();
+        if let Some(summary) = &input.summary
+            && let Some(key) = summary.transaction
+        {
+            note = format!(
+                " ({} transaction {})",
+                if key.0 == Initiator::LocationServer {
+                    "network"
+                } else {
+                    "device"
+                },
+                key.1
+            );
+            if severity > EventType::Informational {
+                let entry = self
+                    .warned
+                    .entry(key)
+                    .or_insert((EventType::Informational, timestamp));
+                if severity <= entry.0 {
+                    event_type = EventType::Informational;
+                }
+                entry.0 = entry.0.max(severity);
+                entry.1 = timestamp;
+            }
+            if summary.end_transaction
+                || matches!(input.kind, LocationKind::Abort | LocationKind::Error)
+            {
+                self.warned.remove(&key);
+            }
+        }
+        let method = if tracking {
+            input
+                .method
+                .as_ref()
+                .map(|m| format!("; method: {m}"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        Event {
+            event_type,
+            message: format!("{}{method}{note}", input.kind.reason()),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct LppLocationRequestAnalyzer {
+    state: WarningState,
+}
 impl LppLocationRequestAnalyzer {
     pub fn new() -> Self {
-        Self {
-            warned_transactions: HashMap::new(),
-        }
-    }
-
-    fn event_for(&mut self, summary: &LppSummary, direction: Direction) -> Event {
-        let transaction_note = match summary.transaction {
-            Some((Initiator::LocationServer, n)) => format!(" (network transaction {n})"),
-            Some((Initiator::TargetDevice, n)) => format!(" (device transaction {n})"),
-            None => String::new(),
-        };
-
-        let event = match (summary.body, direction) {
-            (LppBody::RequestLocationInformation, Direction::Downlink) => self.location_event(
-                summary,
-                format!("Network requested this device's location over LPP{transaction_note}"),
-                format!("Network repeated its LPP location request{transaction_note}"),
-            ),
-            // A location request travelling up, or a report travelling down,
-            // is not a defined LPP flow; report it, but note the oddity.
-            (LppBody::RequestLocationInformation, Direction::Uplink) => Event {
-                event_type: EventType::Low,
-                message: format!(
-                    "This device sent an LPP location request uplink, which is not a normal flow{transaction_note}"
-                ),
-            },
-            (LppBody::ProvideLocationInformation, Direction::Uplink) => self.location_event(
-                summary,
-                format!(
-                    "This device reported its location to the network over LPP{transaction_note}"
-                ),
-                format!("This device sent another LPP location report{transaction_note}"),
-            ),
-            (LppBody::ProvideLocationInformation, Direction::Downlink) => Event {
-                event_type: EventType::Informational,
-                message: format!("Network sent an LPP location report downlink{transaction_note}"),
-            },
-            (LppBody::RequestCapabilities, _) => Event {
-                event_type: EventType::Informational,
-                message: format!("LPP positioning capability request{transaction_note}"),
-            },
-            (LppBody::ProvideCapabilities, _) => Event {
-                event_type: EventType::Informational,
-                message: format!("LPP positioning capability response{transaction_note}"),
-            },
-            (LppBody::RequestAssistanceData, _) => Event {
-                event_type: EventType::Informational,
-                message: format!("LPP assistance data request{transaction_note}"),
-            },
-            (LppBody::ProvideAssistanceData, _) => Event {
-                event_type: EventType::Informational,
-                message: format!("LPP assistance data (routine GPS help){transaction_note}"),
-            },
-            (LppBody::Abort, _) => Event {
-                event_type: EventType::Informational,
-                message: format!("LPP transaction aborted{transaction_note}"),
-            },
-            (LppBody::Error, _) => Event {
-                event_type: EventType::Informational,
-                message: format!("LPP error message{transaction_note}"),
-            },
-            (LppBody::Reserved | LppBody::Absent, _) => Event {
-                event_type: EventType::Informational,
-                message: format!("LPP message with no readable body{transaction_note}"),
-            },
-        };
-
-        // A finished transaction frees its number for a genuinely new
-        // exchange, which should warn again rather than be treated as more of
-        // the same.
-        if (summary.end_transaction || summary.body == LppBody::Abort)
-            && let Some(transaction) = summary.transaction
-        {
-            self.warned_transactions.remove(&transaction);
-        }
-
-        event
-    }
-
-    /// A Low warning the first time a transaction moves location information,
-    /// informational for the repeats. Periodic reporting sends a report every
-    /// interval for as long as the session lasts, and a thousand copies of
-    /// the same warning would bury everything else in the history.
-    fn location_event(
-        &mut self,
-        summary: &LppSummary,
-        first_message: String,
-        repeat_message: String,
-    ) -> Event {
-        let already_warned = match summary.transaction {
-            Some(transaction) => self.warned_transactions.insert(transaction, ()).is_some(),
-            // No transaction ID to group by, so every such message warns.
-            None => false,
-        };
-        if already_warned {
-            Event {
-                event_type: EventType::Informational,
-                message: repeat_message,
-            }
-        } else {
-            Event {
-                event_type: EventType::Low,
-                message: first_message,
-            }
-        }
+        Self::default()
     }
 }
-
 impl Analyzer for LppLocationRequestAnalyzer {
     fn get_name(&self) -> Cow<'_, str> {
         Cow::from("LPP Location Request")
     }
-
     fn get_description(&self) -> Cow<'_, str> {
         Cow::from(
-            "Watches for the network asking this device to measure and report its own position \
-             via the LTE Positioning Protocol (LPP), and for the device's answers. Raises a low \
-             warning once per location transaction; capability exchanges and GPS assistance \
-             data are recorded as informational events. Emergency calls and some carriers' \
-             location-based services use LPP legitimately.",
+            "Observes LPP requests and uplink response indications; capability and assistance exchanges are informational. A response indication is not proof of a successful fix. Legitimate location services may use LPP.",
         )
     }
-
     fn get_version(&self) -> u32 {
-        1
+        2
     }
-
     fn analyze_information_element(
         &mut self,
         ie: &InformationElement,
         _packet_num: usize,
-        _timestamp: DateTime<FixedOffset>,
+        timestamp: DateTime<FixedOffset>,
     ) -> Option<Event> {
-        let InformationElement::LTE(lte) = ie else {
-            return None;
-        };
-        let LteInformationElement::NAS(nas) = &**lte else {
-            return None;
-        };
+        let input = location_input(ie)?;
+        Some(self.state.event(&input, timestamp, false))
+    }
+}
 
-        let (container_is_lpp, container, direction) = match nas {
-            NASMessage::EMMMessage(EMMMessage::EMMDLGenericNASTransport(transport)) => (
-                transport.generic_cont_type.inner
-                    == DlContainerType::LTEPositioningProtocolLPPMessageContainer,
-                &transport.generic_container.inner.buf,
-                Direction::Downlink,
-            ),
-            NASMessage::EMMMessage(EMMMessage::EMMULGenericNASTransport(transport)) => (
-                transport.generic_cont_type.inner
-                    == UlContainerType::LTEPositioningProtocolLPPMessageContainer,
-                &transport.generic_container.inner.buf,
-                Direction::Uplink,
-            ),
-            _ => return None,
-        };
-
-        if !container_is_lpp {
-            // Container type 2 carries other location service messages; anything
-            // else is not about positioning at all. This analyzer has nothing to
-            // say about it, so it stays silent rather than claiming an unrelated
-            // message as an LPP event (which would show up alongside another
-            // detector's warning on the same packet).
-            return None;
-        }
-
-        match decode_lpp_prefix(container) {
-            Some(summary) => Some(self.event_for(&summary, direction)),
-            None => Some(Event {
-                event_type: EventType::Informational,
-                message: "LPP message seen, but its type could not be read".to_string(),
-            }),
-        }
+#[derive(Default)]
+pub struct LppLocationTrackingAnalyzer {
+    state: WarningState,
+}
+impl LppLocationTrackingAnalyzer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+impl Analyzer for LppLocationTrackingAnalyzer {
+    fn get_name(&self) -> Cow<'_, str> {
+        Cow::from("LPP Location Tracking")
+    }
+    fn get_description(&self) -> Cow<'_, str> {
+        Cow::from(
+            "Distinguishes periodic LPP reporting requests (medium severity), requests, response indications and declines. Periodic reporting requested does not establish actual tracking or completed reports.",
+        )
+    }
+    fn get_version(&self) -> u32 {
+        2
+    }
+    fn analyze_information_element(
+        &mut self,
+        ie: &InformationElement,
+        _packet_num: usize,
+        timestamp: DateTime<FixedOffset>,
+    ) -> Option<Event> {
+        let input = location_input(ie)?;
+        Some(self.state.event(&input, timestamp, true))
     }
 }
 
@@ -631,190 +706,6 @@ fn lpp_container(ie: &InformationElement) -> Option<(&[u8], Direction)> {
             Some((&t.generic_container.inner.buf, Direction::Uplink))
         }
         _ => None,
-    }
-}
-
-/// Reads LPP messages in depth, to say *what kind* of location the network
-/// asked for and, above all, whether it asked for **continuous** tracking.
-///
-/// This is the heavier companion to [`LppLocationRequestAnalyzer`]: it decodes
-/// past the message type into the request and response bodies. Separated so a
-/// device short on memory can run the cheap request/response awareness without
-/// this. It stands on its own, warning even if the basic analyzer is off.
-pub struct LppLocationTrackingAnalyzer {
-    /// Transactions already warned about, so a periodic session that reports
-    /// for an hour raises one warning rather than thousands. Same bound and
-    /// lifetime as the basic analyzer's map.
-    warned_transactions: HashMap<(Initiator, u8), ()>,
-}
-
-impl Default for LppLocationTrackingAnalyzer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl LppLocationTrackingAnalyzer {
-    pub fn new() -> Self {
-        Self {
-            warned_transactions: HashMap::new(),
-        }
-    }
-
-    fn event_for(&mut self, detail: &LppDetail, direction: Direction) -> Option<Event> {
-        let note = match detail.summary.transaction {
-            Some((Initiator::LocationServer, n)) => format!(" (network transaction {n})"),
-            Some((Initiator::TargetDevice, n)) => format!(" (device transaction {n})"),
-            None => String::new(),
-        };
-
-        let event = match (&detail.kind, direction) {
-            (
-                LppDetailKind::Request {
-                    methods, periodic, ..
-                },
-                Direction::Downlink,
-            ) => {
-                let methods = methods.describe();
-                if *periodic {
-                    // Continuous tracking is the surveillance signature, and a
-                    // step above a one-off locate, so it warns at Medium.
-                    self.escalating_event(
-                        detail,
-                        EventType::Medium,
-                        format!(
-                            "Network requested CONTINUOUS location tracking via {methods}: reports \
-                             repeat until stopped{note}"
-                        ),
-                        format!("Network's continuous LPP tracking request repeated{note}"),
-                    )
-                } else {
-                    self.escalating_event(
-                        detail,
-                        EventType::Low,
-                        format!("Network requested a one-off location fix via {methods}{note}"),
-                        format!("Network repeated its one-off LPP location request{note}"),
-                    )
-                }
-            }
-            // A request the wrong way round is not a normal flow, but it is
-            // still the network machinery for locating a device.
-            (LppDetailKind::Request { methods, .. }, Direction::Uplink) => Event {
-                event_type: EventType::Low,
-                message: format!(
-                    "This device sent an LPP location request uplink ({}), which is unusual{note}",
-                    methods.describe()
-                ),
-            },
-            (
-                LppDetailKind::Response {
-                    methods,
-                    provided_estimate,
-                    declined,
-                },
-                Direction::Uplink,
-            ) => {
-                if *declined && !*provided_estimate && !methods.any() {
-                    // Declining is the device protecting itself; worth noting,
-                    // not worth alarming over.
-                    Event {
-                        event_type: EventType::Informational,
-                        message: format!(
-                            "This device declined the network's LPP location request{note}"
-                        ),
-                    }
-                } else {
-                    let how = if methods.any() {
-                        methods.describe()
-                    } else {
-                        "an estimate".to_string()
-                    };
-                    self.escalating_event(
-                        detail,
-                        EventType::Low,
-                        format!("This device reported its position to the network via {how}{note}"),
-                        format!("This device sent another LPP location report{note}"),
-                    )
-                }
-            }
-            (LppDetailKind::Response { .. }, Direction::Downlink) => Event {
-                event_type: EventType::Informational,
-                message: format!(
-                    "Network sent an LPP location report downlink, which is unusual{note}"
-                ),
-            },
-            // Capability, assistance, abort and the like: the basic analyzer
-            // covers those as informational. Nothing to add in depth.
-            (LppDetailKind::Other, _) => return None,
-        };
-
-        if (detail.summary.end_transaction || detail.summary.body == LppBody::Abort)
-            && let Some(transaction) = detail.summary.transaction
-        {
-            self.warned_transactions.remove(&transaction);
-        }
-
-        Some(event)
-    }
-
-    /// Warn at `severity` the first time a transaction moves location
-    /// information, informational for the repeats, so periodic reporting does
-    /// not flood the history.
-    fn escalating_event(
-        &mut self,
-        detail: &LppDetail,
-        severity: EventType,
-        first_message: String,
-        repeat_message: String,
-    ) -> Event {
-        let already_warned = match detail.summary.transaction {
-            Some(transaction) => self.warned_transactions.insert(transaction, ()).is_some(),
-            None => false,
-        };
-        if already_warned {
-            Event {
-                event_type: EventType::Informational,
-                message: repeat_message,
-            }
-        } else {
-            Event {
-                event_type: severity,
-                message: first_message,
-            }
-        }
-    }
-}
-
-impl Analyzer for LppLocationTrackingAnalyzer {
-    fn get_name(&self) -> Cow<'_, str> {
-        Cow::from("LPP Location Tracking")
-    }
-
-    fn get_description(&self) -> Cow<'_, str> {
-        Cow::from(
-            "Reads LPP location messages in depth: which positioning method the network asked for \
-             (satellite, tower timing or cell ID) and, most importantly, whether it asked for \
-             continuous tracking rather than a single fix. A continuous-tracking request warns at \
-             medium severity. This parses more of each message than the basic LPP check and can \
-             be turned off on devices very short on memory.",
-        )
-    }
-
-    fn get_version(&self) -> u32 {
-        1
-    }
-
-    fn analyze_information_element(
-        &mut self,
-        ie: &InformationElement,
-        _packet_num: usize,
-        _timestamp: DateTime<FixedOffset>,
-    ) -> Option<Event> {
-        let (container, direction) = lpp_container(ie)?;
-        // Undecodable LPP is left to the basic analyzer to note; adding depth
-        // to "could not read it" says nothing more.
-        let detail = decode_lpp_detail(container)?;
-        self.event_for(&detail, direction)
     }
 }
 
@@ -1093,7 +984,7 @@ mod tests {
     }
 
     #[test]
-    fn a_location_report_raises_a_low_warning() {
+    fn empty_location_response_is_informational() {
         let mut analyzer = LppLocationRequestAnalyzer::new();
         let event = analyzer
             .analyze_information_element(
@@ -1102,9 +993,9 @@ mod tests {
                 ts(),
             )
             .expect("must produce an event");
-        assert_eq!(event.event_type, EventType::Low);
+        assert_eq!(event.event_type, EventType::Informational);
         assert!(
-            event.message.contains("reported its location"),
+            event.message.contains("response observed"),
             "unexpected message: {}",
             event.message
         );
@@ -1142,7 +1033,7 @@ mod tests {
     /// A report with no preceding request still warns: a recording that
     /// starts mid-session must not miss the disclosure itself.
     #[test]
-    fn an_unpaired_report_still_warns() {
+    fn unpaired_empty_response_is_informational() {
         let mut analyzer = LppLocationRequestAnalyzer::new();
         let event = analyzer
             .analyze_information_element(
@@ -1151,7 +1042,7 @@ mod tests {
                 ts(),
             )
             .unwrap();
-        assert_eq!(event.event_type, EventType::Low);
+        assert_eq!(event.event_type, EventType::Informational);
     }
 
     #[test]
@@ -1235,7 +1126,7 @@ mod tests {
             "should name the method: {}",
             event.message
         );
-        assert!(event.message.contains("one-off"));
+        assert!(event.message.contains("requested this device's location"));
     }
 
     #[test]
@@ -1302,7 +1193,7 @@ mod tests {
             .expect("must produce an event");
         assert_eq!(event.event_type, EventType::Low);
         assert!(
-            event.message.contains("reported its position"),
+            event.message.contains("method-specific response block"),
             "unexpected message: {}",
             event.message
         );
@@ -1311,20 +1202,18 @@ mod tests {
     /// Capability chatter carries no request/response detail, so the deep
     /// analyzer stays silent and leaves it to the basic one.
     #[test]
-    fn tracking_ignores_capability_messages() {
+    fn tracking_retains_capability_messages_informationally() {
         let mut analyzer = LppLocationTrackingAnalyzer::new();
-        assert_eq!(
-            analyzer.analyze_information_element(
+        let event = analyzer
+            .analyze_information_element(
                 &nas_transport(true, &from_hex(REQUEST_CAPABILITIES)),
                 1,
-                ts()
-            ),
-            None
-        );
+                ts(),
+            )
+            .unwrap();
+        assert_eq!(event.event_type, EventType::Informational);
     }
 
-    /// The deep analyzer is self-sufficient: a lone one-off request still warns
-    /// even with no basic analyzer running alongside it.
     #[test]
     fn tracking_is_self_sufficient() {
         let mut analyzer = LppLocationTrackingAnalyzer::new();

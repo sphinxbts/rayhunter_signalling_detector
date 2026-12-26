@@ -53,6 +53,27 @@ impl Notification {
     }
 }
 
+/// Outbound payloads accept only a closed set of messages, never raw
+/// analyzer text, user-provided values, identifiers, coordinates or secrets.
+fn redacted_message(kind: &NotificationType, message: &str) -> &'static str {
+    match kind {
+        NotificationType::Warning => match message {
+            "Rayhunter has detected a Low severity event" => {
+                "Rayhunter has detected a Low severity event"
+            }
+            "Rayhunter has detected a Medium severity event" => {
+                "Rayhunter has detected a Medium severity event"
+            }
+            "Rayhunter has detected a High severity event" => {
+                "Rayhunter has detected a High severity event"
+            }
+            _ => "Rayhunter warning; review locally",
+        },
+        NotificationType::LowBattery => "Rayhunter low battery; review locally",
+        NotificationType::Update => "Rayhunter update available; review locally",
+    }
+}
+
 struct NotificationStatus {
     message: String,
     /// When the pending message was received (so a webhook payload reports the
@@ -308,7 +329,11 @@ pub fn run_notification_worker(
                             {
                                 continue;
                             }
-                            status.message = notification.message.clone();
+                            status.message = redacted_message(
+                                &notification.notification_type,
+                                &notification.message,
+                            )
+                            .to_string();
                             status.event_time = event_time;
                             status.needs_sending = true;
                         }
@@ -578,7 +603,7 @@ mod tests {
 
         let messages = received_messages.lock().await;
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0], "test warning message");
+        assert_eq!(messages[0], "Rayhunter warning; review locally");
         drop(messages);
 
         // With ntfy_headers disabled (default), the POST is plain: no ntfy
@@ -623,7 +648,7 @@ mod tests {
 
         let messages = received_messages.lock().await;
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0], "test warning");
+        assert_eq!(messages[0], "Rayhunter warning; review locally");
         drop(messages);
 
         let headers = received_headers.lock().await;
@@ -755,7 +780,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&messages[0]).unwrap();
         assert_eq!(v["source"], "rayhunter");
         assert_eq!(v["type"], "Warning");
-        assert_eq!(v["message"], "heuristic X");
+        assert_eq!(v["message"], "Rayhunter warning; review locally");
         assert!(v["timestamp"].is_string());
         drop(messages);
 
@@ -798,13 +823,16 @@ mod tests {
 
         // ntfy gets the plain text; the webhook gets JSON. Each delivered once.
         let ntfy = ntfy_messages.lock().await;
-        assert_eq!(ntfy.as_slice(), ["both sinks".to_string()]);
+        assert_eq!(
+            ntfy.as_slice(),
+            ["Rayhunter warning; review locally".to_string()]
+        );
         drop(ntfy);
 
         let webhook = webhook_messages.lock().await;
         assert_eq!(webhook.len(), 1);
         let v: serde_json::Value = serde_json::from_str(&webhook[0]).unwrap();
-        assert_eq!(v["message"], "both sinks");
+        assert_eq!(v["message"], "Rayhunter warning; review locally");
         drop(webhook);
 
         cleanup_worker(notification_sender, task_tracker).await;
@@ -843,7 +871,7 @@ mod tests {
         assert_eq!(messages.len(), 1);
         let v: serde_json::Value = serde_json::from_str(&messages[0]).unwrap();
         assert_eq!(v["title"], "Rayhunter alert");
-        assert_eq!(v["message"], "gotify msg");
+        assert_eq!(v["message"], "Rayhunter warning; review locally");
         assert_eq!(v["priority"], 8);
         drop(messages);
 
@@ -893,7 +921,7 @@ mod tests {
 
         let messages = received_messages.lock().await;
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0], "test warning");
+        assert_eq!(messages[0], "Rayhunter warning; review locally");
         drop(messages);
 
         cleanup_worker(notification_sender, task_tracker).await;
@@ -939,8 +967,8 @@ mod tests {
         let messages = received_messages.lock().await;
         assert_eq!(messages.len(), 2);
         // these are interchangeable, ordering not guaranteed
-        assert!(messages.contains(&"test warning".to_string()));
-        assert!(messages.contains(&"test low battery".to_string()));
+        assert!(messages.contains(&"Rayhunter warning; review locally".to_string()));
+        assert!(messages.contains(&"Rayhunter low battery; review locally".to_string()));
         drop(messages);
 
         cleanup_worker(notification_sender, task_tracker).await;
@@ -990,6 +1018,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn outbound_redactor_never_copies_sensitive_input() {
+        let sensitive = "SMS body; IMSI 001010000000001; token=secret; latitude=12.34567";
+        for kind in [
+            NotificationType::Warning,
+            NotificationType::LowBattery,
+            NotificationType::Update,
+        ] {
+            let message = redacted_message(&kind, sensitive);
+            for body in [
+                message.to_string(),
+                webhook_body(&kind, message, Utc::now()),
+                gotify_body(&kind, message),
+            ] {
+                for forbidden in ["SMS body", "001010000000001", "secret", "12.34567"] {
+                    assert!(!body.contains(forbidden));
+                }
+            }
+        }
+    }
     #[test]
     fn gotify_message_url_appends_message_and_drops_query() {
         assert_eq!(

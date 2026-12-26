@@ -83,6 +83,7 @@ mod test {
             },
             analyzer: "TestAnalyzer".into(),
             timestamp: chrono::DateTime::default(),
+            incident: None,
         });
         report
     }

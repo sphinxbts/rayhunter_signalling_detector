@@ -107,7 +107,7 @@ impl Default for AnalyzerConfig {
     }
 }
 
-pub const REPORT_VERSION: u32 = 2;
+pub const REPORT_VERSION: u32 = 3;
 
 /// The severity level of an event.
 ///
@@ -265,6 +265,7 @@ pub struct ReportMetadata {
     // clearly differentiate some known false-positive-results from the pre-versioned era from v1
     // heuristics
     pub report_version: u32,
+    pub coverage: Vec<super::coverage::AnalyzerCoverage>,
 }
 
 impl ReportMetadata {
@@ -321,6 +322,8 @@ pub struct AnalysisRow {
     pub packet_timestamp: Option<DateTime<FixedOffset>>,
     pub skipped_message_reason: Option<String>,
     pub events: Vec<Option<Event>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incident: Option<super::incidents::IncidentObservation>,
 }
 
 impl AnalysisRow {
@@ -329,7 +332,7 @@ impl AnalysisRow {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.skipped_message_reason.is_none() && !self.contains_warnings()
+        self.skipped_message_reason.is_none() && self.events.iter().all(Option::is_none)
     }
 
     pub fn contains_warnings(&self) -> bool {
@@ -337,6 +340,9 @@ impl AnalysisRow {
     }
 
     pub fn get_max_event_type(&self) -> EventType {
+        if let Some(incident) = &self.incident {
+            return incident.alert_severity;
+        }
         self.events
             .iter()
             .flatten()
@@ -371,6 +377,8 @@ impl<'de> Deserialize<'de> for AnalysisRow {
             packet_timestamp: Option<DateTime<FixedOffset>>,
             skipped_message_reason: Option<String>,
             events: Vec<Option<Event>>,
+            #[serde(default)]
+            incident: Option<super::incidents::IncidentObservation>,
         }
 
         #[derive(Deserialize)]
@@ -389,12 +397,14 @@ impl<'de> Deserialize<'de> for AnalysisRow {
                         packet_timestamp: Some(first_analysis.timestamp),
                         skipped_message_reason: None,
                         events: first_analysis.events.clone(),
+                        incident: None,
                     })
                 } else if let Some(first_reason) = v1.skipped_message_reasons.first() {
                     Ok(AnalysisRow {
                         packet_timestamp: Some(v1.timestamp),
                         skipped_message_reason: Some(first_reason.clone()),
                         events: Vec::new(),
+                        incident: None,
                     })
                 } else {
                     Err(D::Error::custom(
@@ -406,6 +416,7 @@ impl<'de> Deserialize<'de> for AnalysisRow {
                 packet_timestamp: v2.packet_timestamp,
                 skipped_message_reason: v2.skipped_message_reason,
                 events: v2.events,
+                incident: v2.incident,
             }),
         }
     }
@@ -414,6 +425,10 @@ impl<'de> Deserialize<'de> for AnalysisRow {
 pub struct Harness {
     analyzers: Vec<Box<dyn Analyzer + Send>>,
     packet_num: usize,
+    incident_tracker: super::incidents::IncidentTracker,
+    lpp_enabled: bool,
+    lpp_tracking: bool,
+    coverage: Vec<super::coverage::AnalyzerCoverage>,
 }
 
 impl Default for Harness {
@@ -427,6 +442,10 @@ impl Harness {
         Self {
             analyzers: Vec::new(),
             packet_num: 0,
+            incident_tracker: super::incidents::IncidentTracker::default(),
+            lpp_enabled: false,
+            lpp_tracking: false,
+            coverage: Vec::new(),
         }
     }
 
@@ -435,6 +454,10 @@ impl Harness {
         device_metadata: &DeviceMetadata,
     ) -> Self {
         let mut harness = Harness::new();
+        harness.lpp_enabled =
+            analyzer_config.lpp_location_request || analyzer_config.lpp_location_tracking;
+        harness.lpp_tracking = analyzer_config.lpp_location_tracking;
+        harness.coverage = super::coverage::analyzer_coverage(analyzer_config, false, false);
 
         if analyzer_config.imsi_requested {
             harness.add_analyzer(Box::new(ImsiRequestedAnalyzer::new(
@@ -518,6 +541,14 @@ impl Harness {
         harness
     }
 
+    pub fn set_capture_coverage(
+        &mut self,
+        config: &AnalyzerConfig,
+        signalling_only: bool,
+        pcap_only: bool,
+    ) {
+        self.coverage = super::coverage::analyzer_coverage(config, signalling_only, pcap_only);
+    }
     pub fn add_analyzer(&mut self, analyzer: Box<dyn Analyzer + Send>) {
         self.analyzers.push(analyzer);
     }
@@ -531,14 +562,17 @@ impl Harness {
             packet_timestamp: Some(packet_timestamp),
             skipped_message_reason: None,
             events: Vec::new(),
+            incident: None,
         };
         let gsmtap_offset = 20 + 8;
         let Some(gsmtap_data) = packet.data.get(gsmtap_offset..) else {
+            self.incident_tracker.clear();
             row.skipped_message_reason = Some("Truncated packet header".into());
             row.events = self.report_skipped_packet(packet_timestamp);
             return row;
         };
         if gsmtap_data.len() < 16 || gsmtap_data[0] != 2 || gsmtap_data[1] != 4 {
+            self.incident_tracker.clear();
             row.skipped_message_reason = Some("Unsupported or truncated GSMTAP header".into());
             row.events = self.report_skipped_packet(packet_timestamp);
             return row;
@@ -547,6 +581,7 @@ impl Harness {
         let mut gsmtap_header = match GsmtapType::new(gsmtap_data[2], gsmtap_data[12]) {
             Ok(gsmtap_type) => GsmtapHeader::new(gsmtap_type),
             Err(err) => {
+                self.incident_tracker.clear();
                 row.skipped_message_reason = Some(format!("failed to read GsmtapHeader: {err:?}"));
                 row.events = self.report_skipped_packet(packet_timestamp);
                 self.assert_events_match_analyzers(&row.events);
@@ -576,6 +611,9 @@ impl Harness {
                 return row;
             }
             Err(err) => {
+                if !matches!(err, InformationElementError::UnsupportedGsmtapType(_)) {
+                    self.incident_tracker.clear();
+                }
                 let msg = format!(
                     "in packet {}, failed to convert gsmtap message to IE: {err:?}",
                     self.packet_num
@@ -588,6 +626,7 @@ impl Harness {
             }
         };
         row.events = self.analyze_information_element(&element, packet_timestamp);
+        self.correlate(&mut row, Some(&element), packet_timestamp);
         self.assert_events_match_analyzers(&row.events);
         row
     }
@@ -602,6 +641,7 @@ impl Harness {
         let qmdl_message = match maybe_qmdl_message {
             Ok(msg) => msg,
             Err(err) => {
+                self.incident_tracker.clear();
                 row.skipped_message_reason = Some(format!("{err:?}"));
                 return row;
             }
@@ -622,6 +662,7 @@ impl Harness {
             && let Some(measurement) = Ml1Measurement::from_log_body(body)
         {
             row.events = self.report_measurement(&measurement, timestamp);
+            self.correlate(&mut row, None, timestamp);
             self.assert_events_match_analyzers(&row.events);
             return row;
         }
@@ -636,6 +677,7 @@ impl Harness {
                 return row;
             }
             Err(err) => {
+                self.incident_tracker.clear();
                 row.skipped_message_reason = Some(format!("{err:?}"));
                 if let Some(timestamp) = packet_timestamp {
                     row.events = self.report_skipped_packet(timestamp);
@@ -658,6 +700,7 @@ impl Harness {
                 return row;
             }
             Err(err) => {
+                self.incident_tracker.clear();
                 row.skipped_message_reason = Some(format!("{err:?}"));
                 row.events = self.report_skipped_packet(timestamp);
                 self.assert_events_match_analyzers(&row.events);
@@ -666,6 +709,7 @@ impl Harness {
         };
 
         row.events = self.analyze_information_element(&element, timestamp);
+        self.correlate(&mut row, Some(&element), timestamp);
         self.assert_events_match_analyzers(&row.events);
         row
     }
@@ -676,6 +720,31 @@ impl Harness {
             .drain(..)
             .map(|maybe_message| self.analyze_qmdl_message(maybe_message))
             .collect()
+    }
+
+    fn correlate(
+        &mut self,
+        row: &mut AnalysisRow,
+        ie: Option<&InformationElement>,
+        timestamp: DateTime<FixedOffset>,
+    ) {
+        if !row.events.iter().any(Option::is_some) {
+            return;
+        }
+        let severity = row.get_max_event_type();
+        row.incident = Some(
+            if self.lpp_enabled
+                && let Some(input) = ie.and_then(super::lpp::location_input)
+            {
+                // Use the actual classified observation, not the donor's per-analyzer
+                // dedup severity. Preserve every original analyzer event in row.events.
+                let severity = severity.max(input.kind.severity(self.lpp_tracking));
+                self.incident_tracker
+                    .observe(input, self.packet_num, timestamp, severity)
+            } else {
+                super::incidents::IncidentObservation::packet(self.packet_num, severity)
+            },
+        );
     }
 
     fn analyze_information_element(
@@ -758,6 +827,7 @@ impl Harness {
             analyzers,
             rayhunter,
             report_version: REPORT_VERSION,
+            coverage: self.coverage.clone(),
         }
     }
 }
@@ -1024,6 +1094,134 @@ mod tests {
             timestamp: Timestamp { ts },
             body,
         }
+    }
+
+    fn replay_nas(h: &mut Harness, downlink: bool, bytes: Vec<u8>, second: u64) -> AnalysisRow {
+        h.analyze_qmdl_message(Ok(log_message(
+            (second * 800) << 16,
+            LogBody::Nas4GMessage {
+                log_type: if downlink { 0xb0ec } else { 0xb0ed },
+                direction: if downlink {
+                    Nas4GMessageDirection::Downlink
+                } else {
+                    Nas4GMessageDirection::Uplink
+                },
+                ext_header_version: 0,
+                rrc_rel: 0,
+                rrc_version_minor: 0,
+                rrc_version_major: 0,
+                msg: bytes,
+            },
+        )))
+    }
+    fn replay_lpp(h: &mut Harness, downlink: bool, hex: &str, second: u64) -> AnalysisRow {
+        let lpp = super::super::test_util::hex(hex);
+        let mut msg = vec![
+            0x07,
+            if downlink { 0x68 } else { 0x69 },
+            1,
+            0,
+            lpp.len() as u8,
+        ];
+        msg.extend_from_slice(&lpp);
+        replay_nas(h, downlink, msg, second)
+    }
+
+    #[test]
+    fn unified_lpp_replay_groups_both_analyzers_and_preserves_decline_and_reuse() {
+        use super::super::lpp::LocationKind;
+        let config = AnalyzerConfig {
+            lpp_location_request: true,
+            lpp_location_tracking: true,
+            ..Default::default()
+        };
+        let mut h = Harness::new_with_config(&config, &DeviceMetadata::default());
+        let first = replay_lpp(&mut h, true, "900a20400000", 1);
+        assert_eq!(
+            first
+                .events
+                .iter()
+                .flatten()
+                .filter(|e| e.message.contains("requested this device's location"))
+                .count(),
+            2
+        );
+        let a = first.incident.unwrap();
+        assert_eq!(a.alert_severity, EventType::Low);
+        let periodic = replay_lpp(&mut h, true, "900a20408018", 2)
+            .incident
+            .unwrap();
+        assert_eq!(periodic.incident_id, a.incident_id);
+        assert_eq!(periodic.alert_severity, EventType::Medium);
+        let repeat = replay_lpp(&mut h, true, "900a20408018", 3)
+            .incident
+            .unwrap();
+        assert_eq!(repeat.alert_severity, EventType::Informational);
+        let empty = replay_lpp(&mut h, false, "900b2800", 4);
+        assert!(!empty.is_empty(), "informational response must persist");
+        let response = empty.incident.unwrap();
+        assert_eq!(response.incident_id, a.incident_id);
+        let e = response.positioning.unwrap();
+        assert_eq!(e.kind, LocationKind::ResponseUnverified);
+        assert_eq!(e.response_messages_observed, 1);
+        assert_eq!(e.successful_reports, None);
+        let new = replay_lpp(&mut h, true, "900a20400000", 5)
+            .incident
+            .unwrap();
+        assert_ne!(new.incident_id, a.incident_id);
+        let declined = replay_lpp(&mut h, false, "900b284040", 6).incident.unwrap();
+        assert_eq!(new.incident_id, declined.incident_id);
+        assert_eq!(declined.positioning.unwrap().declines_observed, 1);
+    }
+
+    #[test]
+    fn replay_donor_lpp_capability_and_malformed_remain_informational() {
+        let config = AnalyzerConfig {
+            lpp_location_request: true,
+            lpp_location_tracking: true,
+            ..Default::default()
+        };
+        let mut h = Harness::new_with_config(&config, &DeviceMetadata::default());
+        for hex in ["90000000", "900a1000", "ff"] {
+            let row = replay_lpp(&mut h, true, hex, 1);
+            assert_eq!(row.get_max_event_type(), EventType::Informational);
+            assert!(!row.is_empty());
+        }
+    }
+
+    #[test]
+    fn production_harness_replays_rrlp_and_orbic_nas_reject() {
+        let config = AnalyzerConfig {
+            rrlp_location_request: true,
+            nas_reject_identity: true,
+            ..Default::default()
+        };
+        let mut h = Harness::new_with_config(&config, &DeviceMetadata::default());
+        for (hex, expected) in [
+            ("063800046000bc68", EventType::Low),
+            ("0638000106", EventType::Informational),
+            ("063801020011", EventType::Informational),
+        ] {
+            let msg = super::super::test_util::hex(hex);
+            let row = h.analyze_qmdl_message(Ok(log_message(
+                0,
+                LogBody::GsmRrSignallingMessage {
+                    channel_type: crate::log_codes::SDCCH as u8,
+                    message_type: 0x38,
+                    length: msg.len() as u8,
+                    msg,
+                },
+            )));
+            assert_eq!(row.get_max_event_type(), expected);
+        }
+        assert_eq!(
+            replay_nas(&mut h, true, vec![0x07, 0x44, 0x09], 1).get_max_event_type(),
+            EventType::Medium
+        );
+        assert_eq!(
+            replay_nas(&mut h, true, vec![0x07, 0x44, 0x0b], 2).get_max_event_type(),
+            EventType::Informational
+        );
     }
 
     // T-OR-124: a complete LTE MAC RACH attempt becomes a GsmtapType::LteMacFramed

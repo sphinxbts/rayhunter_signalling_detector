@@ -28,6 +28,7 @@
 
     let manager: AnalysisManager = new AnalysisManager();
     let loaded = $state(false);
+    let raw_exports = $state(false);
     let filter_threshold: boolean = $state(false);
     let entries: ManifestEntry[] = $state([]);
     let current_entry: ManifestEntry | undefined = $state(undefined);
@@ -64,6 +65,7 @@
                     update_status = null;
                 }
                 const config = await get_config();
+                raw_exports = config.allow_raw_downloads && (config.bind_address === '127.0.0.1' || config.bind_address === '::1');
                 gps_mode = config.gps_mode;
                 gps_data = await get_gps();
                 update_error = undefined;
@@ -251,6 +253,7 @@
                     current={true}
                     server_is_recording={!!current_entry}
                     {manager}
+                    {raw_exports}
                 />
             {:else}
                 <Alert
@@ -288,7 +291,7 @@
                     />
                 </div>
             </div>
-            <ManifestTable {entries} server_is_recording={!!current_entry} {manager} />
+            <ManifestTable {entries} server_is_recording={!!current_entry} {manager} {raw_exports} />
         </div>
         <DeleteAllButton />
     {:else}

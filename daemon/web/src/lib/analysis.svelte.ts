@@ -9,6 +9,7 @@ export type AnalysisReport = {
 
 export type ReportStatistics = {
     num_warnings: number;
+    logical_warning_incidents: number;
     num_informational_logs: number;
     num_skipped_packets: number;
 };
@@ -17,10 +18,12 @@ export class ReportMetadata {
     public analyzers: AnalyzerMetadata[];
     public rayhunter: RayhunterMetadata;
     public report_version: number;
+    public coverage: AnalyzerCoverage[];
 
     constructor(ndjson: any) {
         this.analyzers = ndjson.analyzers;
         this.rayhunter = ndjson.rayhunter;
+        this.coverage = ndjson.coverage ?? [];
         this.report_version = ndjson.report_version || 2; // Default to v2
     }
 }
@@ -37,6 +40,27 @@ export type AnalyzerMetadata = {
     version: number;
 };
 
+export type AnalyzerCoverage = { key: string; enabled: boolean; coverage: string; requirement: string };
+export type IncidentObservation = {
+    incident_id: number;
+    packet_reference: number;
+    severity: EventType;
+    alert_severity: EventType;
+    reason: string;
+    positioning: {
+        kind: string;
+        initiator: string | null;
+        transaction_number: number | null;
+        repeated_sequence: boolean;
+        requests_observed: number;
+        periodic_requests_observed: number;
+        response_messages_observed: number;
+        estimate_indications_observed: number;
+        method_indications_observed: number;
+        declines_observed: number;
+        successful_reports: number | null;
+    } | null;
+};
 export type AnalysisRow = SkippedPacket | PacketAnalysis;
 export enum AnalysisRowType {
     Skipped,
@@ -52,6 +76,7 @@ export type PacketAnalysis = {
     type: AnalysisRowType.Analysis;
     packet_timestamp: Date;
     events: Event[];
+    incident?: IncidentObservation;
 };
 
 export type EventType = 'Informational' | 'Low' | 'Medium' | 'High';
@@ -90,6 +115,7 @@ function get_rows(row_jsons: any[]): AnalysisRow[] {
                 type: AnalysisRowType.Analysis,
                 packet_timestamp: new Date(row_json.packet_timestamp),
                 events,
+                incident: row_json.incident,
             });
         }
     }
@@ -100,10 +126,17 @@ function get_report_stats(rows: AnalysisRow[]): ReportStatistics {
     let num_warnings = 0;
     let num_informational_logs = 0;
     let num_skipped_packets = 0;
+    const incidents = new Set<number>();
+    let legacyWarnings = 0;
     for (const row of rows) {
         if (row.type === AnalysisRowType.Skipped) {
             num_skipped_packets++;
         } else {
+            if (row.incident && row.incident.severity !== 'Informational') {
+                incidents.add(row.incident.incident_id);
+            } else if (!row.incident && row.events.some((event) => event && event.event_type !== 'Informational')) {
+                legacyWarnings++;
+            }
             for (const event of row.events) {
                 if (event !== null) {
                     if (event.event_type === 'Informational') {
@@ -117,6 +150,7 @@ function get_report_stats(rows: AnalysisRow[]): ReportStatistics {
     }
     return {
         num_warnings,
+        logical_warning_incidents: incidents.size + legacyWarnings,
         num_informational_logs,
         num_skipped_packets,
     };

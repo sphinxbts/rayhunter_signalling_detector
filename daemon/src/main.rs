@@ -76,6 +76,10 @@ fn get_router() -> AppRouter {
         .route("/api/analysis-report/{name}", get(get_analysis_report))
         .route("/api/analysis", get(get_analysis_status))
         .route("/api/analysis/{name}", post(start_analysis))
+        .route(
+            "/api/analyzer-coverage",
+            get(crate::server::get_analyzer_coverage),
+        )
         .route("/api/config", get(get_config))
         .route("/api/config", post(set_config))
         .route("/api/test-notification", post(test_notification))
@@ -229,9 +233,18 @@ async fn run_with_config(
     let _shutdown_guard = shutdown_token.clone().drop_guard();
 
     let notification_service = NotificationService::new(
-        config.ntfy_url.clone(),
-        config.webhook_url.clone(),
-        config.gotify_url.clone(),
+        config
+            .allow_external_notifications
+            .then(|| config.ntfy_url.clone())
+            .flatten(),
+        config
+            .allow_external_notifications
+            .then(|| config.webhook_url.clone())
+            .flatten(),
+        config
+            .allow_external_notifications
+            .then(|| config.gotify_url.clone())
+            .flatten(),
     );
     let update_status_lock = Arc::new(RwLock::new(UpdateStatus::default()));
 
@@ -255,6 +268,7 @@ async fn run_with_config(
             config.min_space_to_continue_recording_mb,
             config.max_recording_store_size_mb,
             config.max_recording_age_days,
+            config.rotate_recording_mb,
             config.gps_mode,
             gps_fixed_coords,
             config.capture_profile,
@@ -337,7 +351,7 @@ async fn run_with_config(
         );
     }
 
-    if !config.webdav.url.trim().is_empty() {
+    if config.allow_raw_uploads && !config.webdav.url.trim().is_empty() {
         run_webdav_upload_worker(
             &task_tracker,
             shutdown_token.clone(),

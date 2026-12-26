@@ -25,3 +25,5 @@ deduplication is a bounded heuristic and can merge identical deliveries. WAP and
 No SS7 core-network transactions are visible through these paths. The
 monitored modem is the hotspot's own modem. External phone cellular sessions
 are not monitored by connecting to hotspot Wi-Fi.
+
+See [E/F milestone coverage, capture-profile warnings and incident semantics](location-incidents-privacy.md). ML1-to-cell correlation has not been implemented; full profile merely requests the ML1 records. RRLP is gated on decodable 2G dedicated channels and cannot verify direction or success. LPP successful report count remains unknown.

@@ -68,6 +68,8 @@ pub struct DiagTask {
     min_space_to_continue_mb: u64,
     max_recording_store_size_mb: u64,
     max_recording_age_days: u64,
+    rotate_recording_mb: u64,
+    capture_profile: CaptureProfile,
     gps_mode: GpsMode,
     gps_fixed_coords: Option<(f64, f64)>,
     state: DiagState,
@@ -123,6 +125,8 @@ impl DiagTask {
         min_space_to_continue_mb: u64,
         max_recording_store_size_mb: u64,
         max_recording_age_days: u64,
+        rotate_recording_mb: u64,
+        capture_profile: CaptureProfile,
         gps_mode: GpsMode,
         gps_fixed_coords: Option<(f64, f64)>,
     ) -> Self {
@@ -136,6 +140,8 @@ impl DiagTask {
             min_space_to_continue_mb,
             max_recording_store_size_mb,
             max_recording_age_days,
+            rotate_recording_mb,
+            capture_profile,
             gps_mode,
             gps_fixed_coords,
             state: DiagState::Stopped,
@@ -151,6 +157,7 @@ impl DiagTask {
         self.max_type_seen = EventType::Informational;
         self.bytes_since_space_check = 0;
         self.low_space_warned = false;
+        self.latest_packet_timestamp = None;
 
         match check_disk_space(
             &qmdl_store.path,
@@ -201,10 +208,14 @@ impl DiagTask {
         let device_metadata = DeviceMetadata {
             home_plmn: rayhunter::sim::home_plmn(&self.device).await,
         };
-        let analysis_writer =
-            AnalysisWriter::new(analysis_file, &self.analyzer_config, &device_metadata)
-                .await
-                .map_err(RecordingStoreError::WriteFileError)?;
+        let analysis_writer = AnalysisWriter::new(
+            analysis_file,
+            &self.analyzer_config,
+            &device_metadata,
+            Some(self.capture_profile),
+        )
+        .await
+        .map_err(RecordingStoreError::WriteFileError)?;
         self.state = DiagState::Recording {
             qmdl_writer,
             analysis_writer: Box::new(analysis_writer),
@@ -398,9 +409,14 @@ impl DiagTask {
                 // unless a cap is configured; never deletes the current or a
                 // flagged recording.
                 let max_bytes = (self.max_recording_store_size_mb > 0)
-                    .then(|| self.max_recording_store_size_mb * 1024 * 1024);
+                    .then(|| self.max_recording_store_size_mb.saturating_mul(1024 * 1024));
                 let max_age = (self.max_recording_age_days > 0)
-                    .then(|| TimeDelta::days(self.max_recording_age_days as i64));
+                    .then(|| {
+                        i64::try_from(self.max_recording_age_days)
+                            .ok()
+                            .and_then(TimeDelta::try_days)
+                    })
+                    .flatten();
                 if (max_bytes.is_some() || max_age.is_some())
                     && let Err(e) = qmdl_store.prune_recordings(max_bytes, max_age).await
                 {
@@ -489,6 +505,23 @@ impl DiagTask {
         } else {
             debug!("no qmdl_writer set, continuing...");
         }
+        // Rotate only after the entire container has been analyzed and the
+        // old recording marked/closed. A fresh harness never inherits state.
+        if self.rotate_recording_mb > 0
+            && matches!(self.state, DiagState::Recording { .. })
+            && qmdl_store.get_current_entry().is_some_and(|(_, entry)| {
+                entry.qmdl_size_bytes as u64 >= self.rotate_recording_mb.saturating_mul(1024 * 1024)
+            })
+        {
+            self.stop(
+                qmdl_store,
+                Some("Recording size limit reached; rotating".into()),
+            )
+            .await;
+            if let Err(e) = self.start(qmdl_store).await {
+                warn!("Unable to start new recording after rotation: {e}");
+            }
+        }
     }
 }
 
@@ -507,6 +540,7 @@ pub fn run_diag_read_thread(
     min_space_to_continue_mb: u64,
     max_recording_store_size_mb: u64,
     max_recording_age_days: u64,
+    rotate_recording_mb: u64,
     gps_mode: GpsMode,
     gps_fixed_coords: Option<(f64, f64)>,
     capture_profile: CaptureProfile,
@@ -520,8 +554,13 @@ pub fn run_diag_read_thread(
             "Configuring DIAG capture profile {capture_profile:?} ({} log codes)",
             log_codes.len()
         );
-        dev.config_logs(log_codes)
-            .await?;
+        for row in rayhunter::analysis::coverage::analyzer_coverage(&analyzer_config,
+            capture_profile == CaptureProfile::Signalling, false) {
+            if row.enabled && row.coverage != "unverified" {
+                warn!("Analyzer {}: {}", row.key, row.requirement);
+            }
+        }
+        dev.config_logs(log_codes).await?;
 
         let mut diag_stream = pin!(dev.as_stream().into_stream());
         let mut diag_task = DiagTask::new(
@@ -534,6 +573,8 @@ pub fn run_diag_read_thread(
             min_space_to_continue_mb,
             max_recording_store_size_mb,
             max_recording_age_days,
+            rotate_recording_mb,
+            capture_profile,
             gps_mode,
             gps_fixed_coords,
         );

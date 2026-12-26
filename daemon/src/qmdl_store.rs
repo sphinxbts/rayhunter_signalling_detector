@@ -1,6 +1,6 @@
 use std::fmt::Display;
 use std::io::{self, ErrorKind};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::config::GpsMode;
@@ -183,6 +183,23 @@ impl ManifestEntry {
     }
 }
 
+async fn restrict_directory(path: &Path) {
+    if let Err(e) = fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).await {
+        warn!(
+            "Could not restrict recording directory permissions (filesystem may not support Unix modes): {e}"
+        );
+    }
+}
+async fn private_new_file(path: &Path) -> Result<File, RecordingStoreError> {
+    OpenOptions::new()
+        .mode(0o600)
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .await
+        .map_err(RecordingStoreError::CreateFileError)
+}
+
 impl RecordingStore {
     // Returns whether a directory with a "manifest.toml" exists at the given
     // path (though doesn't check if that manifest is valid)
@@ -208,6 +225,7 @@ impl RecordingStore {
     {
         let path: PathBuf = path.as_ref().to_path_buf();
         let manifest = RecordingStore::read_manifest(&path).await?;
+        restrict_directory(&path).await;
         Ok(RecordingStore {
             path,
             manifest,
@@ -225,6 +243,7 @@ impl RecordingStore {
             .await
             .map_err(RecordingStoreError::OpenDirError)?;
 
+        restrict_directory(path.as_ref()).await;
         let mut store = RecordingStore {
             path: path.as_ref().to_owned(),
             manifest: Manifest {
@@ -268,7 +287,10 @@ impl RecordingStore {
                 continue;
             };
 
-            let Ok(start_timestamp) = stem.parse::<i64>() else {
+            let Ok(start_timestamp) = stem.parse::<i64>().or_else(|_| {
+                let (seconds, suffix) = stem.rsplit_once('-').unwrap_or(("", ""));
+                suffix.parse::<u32>().and_then(|_| seconds.parse::<i64>())
+            }) else {
                 warn!("QMDL file has invalid name {os_filename:?}, skipping");
                 continue;
             };
@@ -347,19 +369,37 @@ impl RecordingStore {
         if self.current_entry.is_some() {
             self.close_current_entry().await?;
         }
-        let new_entry = ManifestEntry::new(gps_mode);
-        let qmdl_filepath = new_entry.get_filepath(FileKind::Qmdl, &self.path);
-        let qmdl_file = File::create(&qmdl_filepath)
-            .await
-            .map_err(RecordingStoreError::CreateFileError)?;
-        let analysis_filepath = new_entry.get_filepath(FileKind::Analysis, &self.path);
-        let analysis_file = File::create(&analysis_filepath)
-            .await
-            .map_err(RecordingStoreError::CreateFileError)?;
-        let gps_filepath = new_entry.get_filepath(FileKind::Gps, &self.path);
-        File::create(&gps_filepath)
-            .await
-            .map_err(RecordingStoreError::CreateFileError)?;
+        let mut new_entry = ManifestEntry::new(gps_mode);
+        let base = new_entry.name.clone();
+        // Never overwrite an earlier recording on fast rotation or clock reset.
+        let mut suffix = 0u32;
+        loop {
+            let mut occupied = self
+                .manifest
+                .entries
+                .iter()
+                .any(|e| e.name == new_entry.name);
+            for kind in FileKind::ALL {
+                occupied |= try_exists(new_entry.get_filepath(*kind, &self.path))
+                    .await
+                    .map_err(RecordingStoreError::OpenDirError)?;
+            }
+            occupied |= try_exists(FileKind::Qmdl.get_filepath(&new_entry.name, &self.path, false))
+                .await
+                .map_err(RecordingStoreError::OpenDirError)?;
+            if !occupied {
+                break;
+            }
+            suffix = suffix.checked_add(1).ok_or_else(|| {
+                RecordingStoreError::CreateFileError(io::Error::other("recording name exhaustion"))
+            })?;
+            new_entry.name = format!("{base}-{suffix}");
+        }
+        let qmdl_file =
+            private_new_file(&new_entry.get_filepath(FileKind::Qmdl, &self.path)).await?;
+        let analysis_file =
+            private_new_file(&new_entry.get_filepath(FileKind::Analysis, &self.path)).await?;
+        private_new_file(&new_entry.get_filepath(FileKind::Gps, &self.path)).await?;
         self.manifest.entries.push(new_entry);
         self.current_entry = Some(self.manifest.entries.len() - 1);
         self.write_manifest().await?;
@@ -388,6 +428,7 @@ impl RecordingStore {
         let entry = &self.manifest.entries[entry_index];
         match OpenOptions::new()
             .create(true)
+            .mode(0o600)
             .append(true)
             .open(entry.get_filepath(FileKind::Gps, &self.path))
             .await
@@ -441,7 +482,12 @@ impl RecordingStore {
         // we don't technically need a mutable reference to `self` here, but it
         // does prevent multiple concurrent writes across different threads
         let tmp_path = self.path.join("manifest.toml.new");
-        let mut manifest_tmp_file = File::create(&tmp_path)
+        let mut manifest_tmp_file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp_path)
             .await
             .map_err(RecordingStoreError::WriteManifestError)?;
 
@@ -633,9 +679,10 @@ impl RecordingStore {
             Some(current_entry) if current_entry == entry_to_delete_idx => {
                 self.close_current_entry().await?;
             }
-            Some(current_entry) => {
+            Some(current_entry) if entry_to_delete_idx < current_entry => {
                 self.current_entry = Some(current_entry - 1);
             }
+            Some(_) => {}
             None => {}
         };
         let entry_to_delete = self.manifest.entries.remove(entry_to_delete_idx);
@@ -763,6 +810,12 @@ mod tests {
         let new_entry_index = store.current_entry.unwrap();
         assert_ne!(entry_index, new_entry_index);
         assert_eq!(store.manifest.entries.len(), 2);
+        assert_ne!(
+            store.manifest.entries[entry_index].name,
+            store.manifest.entries[new_entry_index].name
+        );
+        let recovered = RecordingStore::recover(dir.path()).await.unwrap();
+        assert_eq!(recovered.manifest.entries.len(), 2);
     }
 
     #[tokio::test]

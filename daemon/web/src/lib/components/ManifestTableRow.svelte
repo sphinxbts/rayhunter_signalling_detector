@@ -10,11 +10,13 @@
         current,
         i,
         manager,
+        raw_exports,
     }: {
         entry: ManifestEntry;
         current: boolean;
         i: number;
         manager: AnalysisManager;
+        raw_exports: boolean;
     } = $props();
 
     // passing `undefined` as the locale uses the browser default
@@ -45,9 +47,13 @@
     <td class="p-2">{entry.get_readable_qmdl_size()}</td>
     <td class="p-2">
         <div class="flex flex-row gap-2">
-            <DownloadLink url={entry.get_pcap_url()} text="pcap" />
+            {#if raw_exports}
+        <DownloadLink url={entry.get_pcap_url()} text="pcap" />
             <DownloadLink url={entry.get_qmdl_url()} text="qmdl" />
             <DownloadLink url={entry.get_zip_url()} text="zip" />
+        {:else}
+            <span class="text-sm">Raw export disabled</span>
+        {/if}
         </div>
     </td>
     <td class="p-2"

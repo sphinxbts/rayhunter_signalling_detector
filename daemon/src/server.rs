@@ -70,6 +70,12 @@ pub async fn get_qmdl(
     State(state): State<Arc<ServerState>>,
     Path(qmdl_name): Path<String>,
 ) -> Result<Response, (StatusCode, String)> {
+    if !state.config.raw_downloads_allowed() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Raw export disabled; requires explicit opt-in and loopback API bind".into(),
+        ));
+    }
     let qmdl_idx = qmdl_name.trim_end_matches(".qmdl");
     let qmdl_store = state.qmdl_store_lock.read().await;
     let (entry_index, _) = qmdl_store.entry_for_name(qmdl_idx).ok_or((
@@ -150,6 +156,7 @@ pub async fn get_config(
 ) -> Result<Json<Config>, (StatusCode, String)> {
     let mut config = state.config.clone();
     config.wifi_password = None;
+    config.webdav.password = None;
     config.ntfy_auth = None;
     config.gotify_token = None;
     // A webhook URL can embed a credential (e.g. a Slack/Discord token in the
@@ -162,6 +169,17 @@ pub async fn get_config(
         .gotify_url
         .map(|u| crate::notifications::gotify_base_url(&u));
     Ok(Json(config))
+}
+
+/// Static running profile coverage, not device-verified delivery.
+pub async fn get_analyzer_coverage(
+    State(state): State<Arc<ServerState>>,
+) -> Json<Vec<rayhunter::analysis::coverage::AnalyzerCoverage>> {
+    Json(rayhunter::analysis::coverage::analyzer_coverage(
+        &state.config.analyzers,
+        state.config.capture_profile == crate::config::CaptureProfile::Signalling,
+        false,
+    ))
 }
 
 /// Resolve a redacted secret value on a config write: an incoming `None` means
@@ -255,6 +273,12 @@ pub async fn set_config(
         config.gps_fixed_latitude = None;
         config.gps_fixed_longitude = None;
     }
+    config.webdav.password = resolve_endpoint_secret(
+        config.webdav.password.take(),
+        Some(&config.webdav.url),
+        state.config.webdav.password.as_deref(),
+        Some(&state.config.webdav.url),
+    );
     config.ntfy_auth = resolve_endpoint_secret(
         config.ntfy_auth.clone(),
         config.ntfy_url.as_deref(),
@@ -327,6 +351,12 @@ pub async fn test_notification(
     };
 
     let cfg = &state.config;
+    if !cfg.allow_external_notifications {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "External notifications disabled; opt in and save configuration first".into(),
+        ));
+    }
     let message = "Test notification from Rayhunter".to_string();
 
     // One test request per CONFIGURED sink (each with the same headers/body a
@@ -540,6 +570,12 @@ pub async fn get_zip(
     State(state): State<Arc<ServerState>>,
     Path(entry_name): Path<String>,
 ) -> Result<Response, (StatusCode, String)> {
+    if !state.config.raw_downloads_allowed() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Raw export disabled; requires explicit opt-in and loopback API bind".into(),
+        ));
+    }
     let qmdl_idx = entry_name.trim_end_matches(".zip").to_owned();
     let entry_index = {
         let qmdl_store = state.qmdl_store_lock.read().await;
@@ -795,7 +831,14 @@ mod tests {
     fn create_test_server_state(
         store_lock: Arc<RwLock<crate::qmdl_store::RecordingStore>>,
     ) -> Arc<ServerState> {
-        create_test_server_state_with_config(store_lock, Config::default())
+        create_test_server_state_with_config(
+            store_lock,
+            Config {
+                allow_raw_downloads: true,
+                bind_address: "127.0.0.1".into(),
+                ..Config::default()
+            },
+        )
     }
 
     fn create_test_server_state_with_config(
@@ -943,7 +986,13 @@ mod tests {
     #[tokio::test]
     async fn test_notification_requires_a_configured_sink() {
         let (_temp_dir, store_lock) = create_test_qmdl_store().await;
-        let state = create_test_server_state_with_config(store_lock, Config::default());
+        let state = create_test_server_state_with_config(
+            store_lock,
+            Config {
+                allow_external_notifications: true,
+                ..Config::default()
+            },
+        );
         let err = test_notification(State(state)).await.unwrap_err();
         assert_eq!(
             err.0,
@@ -1031,6 +1080,36 @@ mod tests {
         assert_eq!(
             resolve_endpoint_secret(Some("Bearer new".to_string()), url, Some("Bearer old"), url),
             Some("Bearer new".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn raw_exports_default_to_denied_even_with_valid_recording() {
+        let (_temp_dir, store_lock) = create_test_qmdl_store().await;
+        let name = create_test_entry_with_data(&store_lock, &create_test_container()).await;
+        let state = create_test_server_state_with_config(store_lock, Config::default());
+        assert!(matches!(
+            get_qmdl(State(state.clone()), Path(name.clone())).await,
+            Err((StatusCode::FORBIDDEN, _))
+        ));
+        assert!(matches!(
+            crate::pcap::get_pcap(State(state.clone()), Path(name.clone())).await,
+            Err((StatusCode::FORBIDDEN, _))
+        ));
+        assert!(matches!(
+            get_zip(State(state.clone()), Path(name)).await,
+            Err((StatusCode::FORBIDDEN, _))
+        ));
+        assert!(matches!(
+            test_notification(State(state)).await,
+            Err((StatusCode::FORBIDDEN, _))
+        ));
+        assert!(
+            !Config {
+                allow_raw_downloads: true,
+                ..Config::default()
+            }
+            .raw_downloads_allowed()
         );
     }
 

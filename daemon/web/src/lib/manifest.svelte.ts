@@ -96,7 +96,7 @@ export class ManifestEntry {
         if (this.analysis_report === undefined || typeof this.analysis_report === 'string') {
             return undefined;
         }
-        return this.analysis_report.statistics.num_warnings;
+        return this.analysis_report.statistics.logical_warning_incidents;
     }
 
     get_pcap_url(): string {

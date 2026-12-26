@@ -51,3 +51,26 @@ returned exactly one event from 29 observations, with
 `evidence_level: synthetic`, `live_available: false`, `severity: Low`,
 and the expected event ID/message. A truncated fixture CLI invocation
 returned exit code 2 with no report.
+
+## E/F location, incident and privacy milestone (2026-12-26)
+
+| Check | Result |
+|---|---|
+| `cargo test --locked --offline -p rayhunter --lib` | 194 passed, 0 failed |
+| `cargo test --locked --offline -p rayhunter-check` | 10 passed, 0 failed |
+| `TMPDIR=<writable-dir> cargo test --locked --offline -p rayhunter-daemon` | 73 library tests, 74 binary tests, 1 API smoke test passed; 0 failed (library and binary suites share many test functions) |
+| `npm run check -w daemon/web` | 0 errors, 0 warnings |
+| `npm run test -w daemon/web` | 6 passed, 0 failed |
+| `npm run build -w daemon/web` | Successful |
+
+The first daemon test run compiled but had 21 fixture-creation failures
+because /tmp was unavailable in this environment; rerunning with TMPDIR
+set to the writable workspace resolved all of them. Tests exercise shared
+QMDL Harness replay, incident correlation and severity escalation, sequence
+dedup and initiator namespace, RRLP reference frames, benign NAS reject,
+coverage warnings, old config migration, raw QMDL/PCAP/ZIP API denials,
+notification allowlist, retention protection, and unique recording names.
+No final ARMv7 build, physical rotation/disk/SD tests, network privacy
+audit or real M7350 detector accuracy was performed. Successful LPP fixes
+remain unknown until full payload validation. See
+[location-incidents-privacy.md](location-incidents-privacy.md).

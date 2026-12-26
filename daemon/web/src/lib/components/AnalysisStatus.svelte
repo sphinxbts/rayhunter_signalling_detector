@@ -23,7 +23,7 @@
             } else if (typeof entry.analysis_report === 'string') {
                 return entry.analysis_report;
             } else {
-                return `${entry.analysis_report.statistics.num_warnings} warnings`;
+                return `${entry.analysis_report.statistics.logical_warning_incidents} warning incidents`;
             }
         } else {
             return 'Loading...';

@@ -67,6 +67,14 @@ export enum ClockSyncMode {
 
 export interface Config {
     device: string;
+    bind_address: string;
+    capture_profile: 'full' | 'signalling';
+    allow_raw_downloads: boolean;
+    allow_external_notifications: boolean;
+    allow_raw_uploads: boolean;
+    rotate_recording_mb: number;
+    max_recording_store_size_mb: number;
+    max_recording_age_days: number;
     ui_level: number;
     colorblind_mode: boolean;
     key_input_mode: number;

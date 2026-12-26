@@ -62,6 +62,8 @@ struct EventWithTimestamp {
     /// attribute a firing without matching on the message text.
     analyzer: String,
     event: Event,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    incident: Option<rayhunter::analysis::incidents::IncidentObservation>,
 }
 
 /// Analyzers whose firing means the network obtained or targeted a UE's
@@ -79,6 +81,12 @@ struct Report {
     events: Vec<EventWithTimestamp>,
     total_messages: u32,
     warnings: u32,
+    #[serde(default)]
+    logical_warning_incidents: u32,
+    #[serde(default)]
+    coverage: Vec<rayhunter::analysis::coverage::AnalyzerCoverage>,
+    #[serde(skip)]
+    seen_warning_incidents: std::collections::HashSet<usize>,
     skipped: u32,
     /// Per-recording count of permanent-identity-exposure events, keyed by
     /// analyzer name (T-OR-060). `seed_identity_exposure` inserts a `0` entry for
@@ -115,6 +123,12 @@ impl Report {
 
     fn process_row(&mut self, row: AnalysisRow, analyzer_names: &[String]) {
         self.total_messages += 1;
+        if let Some(incident) = &row.incident
+            && incident.severity > EventType::Informational
+            && self.seen_warning_incidents.insert(incident.incident_id)
+        {
+            self.logical_warning_incidents += 1;
+        }
         if let Some(reason) = row.skipped_message_reason {
             *self.skipped_reasons.entry(reason).or_insert(0) += 1;
             self.skipped += 1;
@@ -148,6 +162,7 @@ impl Report {
                 timestamp,
                 analyzer,
                 event,
+                incident: row.incident.clone(),
             });
         }
     }
@@ -231,12 +246,14 @@ async fn analyze_pcap(
     json_writer: Option<&mut IncrementalJsonWriter<File>>,
 ) {
     let mut harness = Harness::new_with_config(config, &DeviceMetadata::default());
+    harness.set_capture_coverage(config, false, true);
     let analyzer_names = analyzer_names(&harness);
     let pcap_file = &mut File::open(&pcap_path).await.expect("failed to open file");
     let mut pcap_reader = PcapNgReader::new(pcap_file)
         .await
         .expect("failed to read PCAP file");
     let mut report = Report::new(pcap_path);
+    report.coverage = harness.get_metadata().coverage;
     report.seed_identity_exposure(&analyzer_names);
     while let Some(Ok(block)) = pcap_reader.next_block().await {
         let row = match block {
@@ -270,6 +287,7 @@ async fn analyze_qmdl(
         .await
         .expect("failed to open QmdlReader");
     let mut report = Report::new(qmdl_path);
+    report.coverage = harness.get_metadata().coverage;
     report.seed_identity_exposure(&analyzer_names);
     while let Some(maybe_message) = qmdl_reader
         .get_next_message()
@@ -429,6 +447,7 @@ mod tests {
                     DateTime::parse_from_rfc3339("2025-01-01T00:00:00+00:00").unwrap(),
                 ),
                 skipped_message_reason: Some("parse error".to_string()),
+                incident: None,
                 events: vec![Some(Event {
                     event_type: EventType::Low,
                     message: "warning".to_string(),
@@ -450,6 +469,7 @@ mod tests {
         AnalysisRow {
             packet_timestamp: Some(DateTime::parse_from_rfc3339(ts).unwrap()),
             skipped_message_reason: None,
+            incident: None,
             events: vec![Some(Event {
                 event_type: EventType::Medium,
                 message: msg.to_string(),

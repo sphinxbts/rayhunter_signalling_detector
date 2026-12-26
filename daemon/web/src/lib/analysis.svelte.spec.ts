@@ -80,3 +80,21 @@ describe('analysis report parsing', () => {
         expect(report.statistics.num_skipped_packets).toEqual(1);
     });
 });
+
+it('counts one logical incident while retaining events from both LPP analyzers and later responses', () => {
+    const metadata = SAMPLE_V2_REPORT_NDJSON[0];
+    const incident = { incident_id: 7, packet_reference: 7, severity: 'Medium', alert_severity: 'Medium', reason: 'periodic request', positioning: null };
+    const report = parse_finished_report([metadata, {
+        packet_timestamp: '2025-01-01T00:00:00Z',
+        events: [{ event_type: 'Low', message: 'request' }, { event_type: 'Medium', message: 'periodic request' }],
+        incident,
+    }, {
+        packet_timestamp: '2025-01-01T00:00:01Z',
+        events: [{ event_type: 'Informational', message: 'response observed' }, null],
+        incident: { ...incident, packet_reference: 8, alert_severity: 'Informational' },
+    }]);
+    expect(report.statistics.logical_warning_incidents).toEqual(1);
+    expect(report.statistics.num_warnings).toEqual(2);
+    expect(report.statistics.num_informational_logs).toEqual(1);
+    expect(report.rows).toHaveLength(2);
+});

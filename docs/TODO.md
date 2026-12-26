@@ -63,16 +63,20 @@
 ## E · P1 — Integrate location and false base station detectors
 
 - [ ] **E1** Port [LPP](https://github.com/sphinxbts/rayhunter_LPP/blob/main/lib/src/analysis/lpp.rs) with independent `lpp_location_request` and `lpp_location_tracking` toggles. Distinguish a request, periodic reporting requested, report observed and error/decline. Count successful reports separately from requests. Group by initiator and transaction ID. Preserve response evidence after deduplication. Test transaction reuse, malformed prefixes, capabilities and assistance data.
-- [ ] **E2** Port [RRLP](https://github.com/sphinxbts/rayhunter_LPP/blob/main/lib/src/analysis/rrlp.rs) behind a 2G coverage check. Replay the donor reference vectors. Verify that unsupported radio modes show unavailable.
+- [x] **E2** Port [RRLP](https://github.com/sphinxbts/rayhunter_LPP/blob/main/lib/src/analysis/rrlp.rs) behind a 2G coverage check. Replay the donor reference vectors. Verify that unsupported radio modes show unavailable.
 - [x] **E3** Port Orbic test helpers and required parser changes first. Review patches 0006–0017 for NAS rejection, authentication failure, NAS/RRC null integrity, permanent identity exposure, inter-RAT downgrade and IMSI paging. Reconcile overlapping EFF detectors and configuration keys.
 - [ ] **E4** Review patches 0018–0024 for measurements, cell identity consistency, false-positive fixes and DIAG profiles. Verify measurements exist on TP-Link. Add capture-profile warnings when a selected profile disables evidence required by an analyzer.
 - [ ] **E5** Run each donor’s positive and benign cases through the same replay harness. Confirm one logical incident per transaction even when two analyzers describe it. Preserve individual observations for review.
+
+**E milestone status:** E1 substantially implemented but successful fixes remain unknown because the prefix decoder cannot verify a completed position value. E2 software port/2G input gate implemented; device coverage pending. E4 ML1 delivery is unverified. E5 representative shared replay passed; complete donor-vector replay and cross-protocol attribution still pending. [Detailed evidence and limitations](location-incidents-privacy.md).
 
 ## F · P1 — Make results understandable and private
 
 - [ ] **F1** Register every analyzer in configuration, API, web UI and replay. Expose enabled state, coverage, last valid input, severity, rationale, timestamps and redacted evidence references. Migrate old configurations without silently enabling experimental alerts.
 - [ ] **F2** Group related events by session and time. Keep evidence and interpretation separate. Never label a single event or a cluster as confirmed SS7 activity, malicious tracking or an IMSI catcher. Show why confidence changed.
-- [ ] **F3** Port recording rotation, disk limits and low-space alerts. Restrict raw QMDL/PCAP access and set a retention limit. Default to local processing. Make optional redacted notifications opt-in and test that no SMS body, subscriber identity, credentials or precise location leaves the device.
+- [x] **F3** Port recording rotation, disk limits and low-space alerts. Restrict raw QMDL/PCAP access and set a retention limit. Default to local processing. Make optional redacted notifications opt-in and test that no SMS body, subscriber identity, credentials or precise location leaves the device.
+
+**F milestone status:** F3 software controls and host tests complete; physical/storage and network-security validation remain open. Report v3, coverage API, local packet/incident references, preserved observations, LPP transaction correlation, notification opt-in/redaction, raw-export restrictions, rotation and retention controls implemented. Last valid non-triggering input and broader evidence attribution/privacy/hardware validation remain open. [Configuration decisions and caveats](location-incidents-privacy.md).
 
 ## G · P0 release checks — Verify the combined build
 

@@ -217,6 +217,9 @@
 
                 <div class="border-t border-gray-200 pt-4 mt-6 space-y-3">
                     <h3 class="text-lg font-semibold text-gray-800 mb-4">Notification Settings</h3>
+                    <CheckboxField id="allow_external_notifications" label="Enable external redacted notifications"
+                        bind:checked={config.allow_external_notifications}
+                        help="Off by default. Only generic severity/status and event time are sent; configured authentication headers are transmitted only to their selected endpoint." />
 
                     <CheckboxField
                         id="auto_check_updates"
@@ -336,6 +339,28 @@
 
                 <div class="border-t border-gray-200 pt-4 mt-6 space-y-3">
                     <h3 class="text-lg font-semibold text-gray-800 mb-4">Storage Management</h3>
+                    <FormField id="capture_profile" label="Capture profile">
+                        <select id="capture_profile" bind:value={config.capture_profile} class="form-control w-full">
+                            <option value="full">Full (includes user IP traffic and measurements)</option>
+                            <option value="signalling">Signalling only (no user IP traffic or ML1)</option>
+                        </select>
+                    </FormField>
+                    {#if config.capture_profile === 'signalling'}
+                        <p>ML1 evidence is unavailable under this profile. The existing SIB-only cell-consistency check can still run. ML1-to-cell correlation is not implemented.</p>
+                    {/if}
+                    <p>RRLP (2G): unavailable until decodable GSM dedicated-channel evidence is observed. Actual M7350 capture coverage is unverified.</p>
+                    <FormField id="rotate_recording_mb" label="Rotate at compressed QMDL size (MiB; 0 disables)">
+                        <input id="rotate_recording_mb" type="number" min="0" bind:value={config.rotate_recording_mb} class="form-control w-full" />
+                    </FormField>
+                    <FormField id="max_recording_store_size_mb" label="Completed QMDL soft limit (MiB; 0 disables)">
+                        <input id="max_recording_store_size_mb" type="number" min="0" bind:value={config.max_recording_store_size_mb} class="form-control w-full" />
+                    </FormField>
+                    <FormField id="max_recording_age_days" label="Unflagged completed recording retention (days; 0 disables)">
+                        <input id="max_recording_age_days" type="number" min="0" bind:value={config.max_recording_age_days} class="form-control w-full" />
+                    </FormField>
+                    <p>Flagged and active recordings are protected from automatic deletion. The disk safety threshold can stop recording.</p>
+                    <CheckboxField id="allow_raw_downloads" label="Allow raw QMDL/ZIP export on loopback only"
+                        bind:checked={config.allow_raw_downloads} help="Requires a loopback API bind configured locally. Raw recordings can contain private data." />
 
                     <FormField
                         id="min_space_to_start_recording_mb"
@@ -368,6 +393,8 @@
 
                 <div class="border-t border-gray-200 pt-4 mt-6 space-y-3">
                     <h3 class="text-lg font-semibold text-gray-800 mb-4">WebDAV Upload</h3>
+                    <CheckboxField id="allow_raw_uploads" label="Explicitly allow sensitive raw recordings to be uploaded"
+                        bind:checked={config.allow_raw_uploads} help="Off by default. Raw recordings are not redacted and may contain subscriber identifiers and other private data." />
                     <p class="text-xs text-gray-500">
                         Once a recording has been closed for at least the configured age, both the
                         .qmdl and .ndjson files are uploaded in the background to the WebDAV server.

@@ -24,6 +24,16 @@ ui_level = 1
 key_input_mode = 0
 
 # If set, attempts to send a notification to the url when a new warning is triggered
+# Data export and notification opt-ins (false unless explicitly enabled).
+# Raw browser export also requires binding the HTTP API to loopback.
+allow_raw_downloads = false
+allow_raw_uploads = false
+allow_external_notifications = false
+# Soft QMDL limits; active/flagged recordings are protected. 0 disables.
+rotate_recording_mb = 64
+max_recording_store_size_mb = 256
+max_recording_age_days = 7
+
 # ntfy_url = "https://ntfy.sh/your-topic"
 # Enrich ntfy notifications with Title/Priority/Tags headers from the notification
 # type (an ntfy client then shows a titled, prioritized notification). Leave false

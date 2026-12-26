@@ -12,6 +12,15 @@
     });
 
     const analyzers = $derived(report.metadata.analyzers);
+    const last_observations = $derived.by(() => {
+        const last = new Map<number, Date>();
+        for (const row of report.rows) {
+            if (row.type === AnalysisRowType.Analysis) {
+                row.events.forEach((event, idx) => { if (event) last.set(idx, row.packet_timestamp); });
+            }
+        }
+        return last;
+    });
 
     const skipped_messages: Map<string, number> = $derived.by(() => {
         let map = new Map();
@@ -29,7 +38,23 @@
 </script>
 
 <div>
-    <p class="text-lg underline">Warnings and Informational Logs</p>
+    <p class="text-lg underline">Signalling observations</p>
+    <p>{report.statistics.logical_warning_incidents} warning incident(s); individual observations retained. These are heuristics, not proof of malicious tracking or a false base station.</p>
+    {#if report.metadata.coverage.length}
+        <details>
+            <summary>Analyzer coverage at report start and last emitted observation</summary>
+            <ul>
+                {#each analyzers as analyzer, idx}
+                    <li>{analyzer.name}: {last_observations.has(idx) ? date_formatter.format(last_observations.get(idx)) : 'No emitted observation; valid input not established'}</li>
+                {/each}
+            </ul>
+            <ul>
+                {#each report.metadata.coverage as item}
+                    <li>{item.key}: {item.enabled ? item.coverage : 'disabled'} — {item.requirement}</li>
+                {/each}
+            </ul>
+        </details>
+    {/if}
     {#if report.statistics.num_warnings === 0 && report.statistics.num_informational_logs === 0}
         <p>Nothing to show!</p>
     {:else}
@@ -39,7 +64,8 @@
                     <tr class="bg-gray-300">
                         <th class="p-2">Timestamp</th>
                         <th class="p-2">Heuristic</th>
-                        <th class="p-2">Warning</th>
+                        <th class="p-2">Observation</th>
+                        <th class="p-2">Incident / evidence</th>
                         <th class="p-2">Severity</th>
                     </tr>
                 </thead>
@@ -60,6 +86,19 @@
                                         <td class="p-2">{date_formatter.format(parsed_date)}</td>
                                         <td class="p-2">{analyzer.name} v{analyzer.version}</td>
                                         <td class="p-2">{event.message}</td>
+                                        <td class="p-2">
+                                            {#if row.incident}
+                                                #{row.incident.incident_id}, packet {row.incident.packet_reference}
+                                                <div>{row.incident.reason}</div>
+                                                <div>Incident severity: {row.incident.severity}; new alert: {row.incident.alert_severity}</div>
+                                                {#if row.incident.positioning}
+                                                    {@const p = row.incident.positioning}
+                                                    <div>{p.kind}; requests {p.requests_observed} (periodic {p.periodic_requests_observed}); response messages {p.response_messages_observed}; declines {p.declines_observed}</div>
+                                                    <div>Estimate indications {p.estimate_indications_observed}; method indications {p.method_indications_observed}; successful fixes {p.successful_reports ?? 'unknown'}</div>
+                                                    {#if p.repeated_sequence}<div>Repeated sequence/payload — not counted again</div>{/if}
+                                                {/if}
+                                            {/if}
+                                        </td>
                                         <td class="p-2 {event_type_class} text-center"
                                             >{event.event_type}</td
                                         >

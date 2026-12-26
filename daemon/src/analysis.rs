@@ -38,8 +38,16 @@ impl AnalysisWriter {
         file: File,
         analyzer_config: &AnalyzerConfig,
         device_metadata: &DeviceMetadata,
+        capture_profile: Option<crate::config::CaptureProfile>,
     ) -> Result<Self, std::io::Error> {
-        let harness = Harness::new_with_config(analyzer_config, device_metadata);
+        let mut harness = Harness::new_with_config(analyzer_config, device_metadata);
+        if let Some(profile) = capture_profile {
+            harness.set_capture_coverage(
+                analyzer_config,
+                profile == crate::config::CaptureProfile::Signalling,
+                false,
+            );
+        }
 
         let mut result = Self {
             writer: BufWriter::new(file),
@@ -173,9 +181,10 @@ async fn perform_analysis(
         (analysis_file, qmdl_reader)
     };
 
-    let mut analysis_writer = AnalysisWriter::new(analysis_file, analyzer_config, device_metadata)
-        .await
-        .map_err(|e| format!("{e:?}"))?;
+    let mut analysis_writer =
+        AnalysisWriter::new(analysis_file, analyzer_config, device_metadata, None)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
 
     info!("Starting analysis for {name}...");
     while let Some(maybe_message) = qmdl_reader

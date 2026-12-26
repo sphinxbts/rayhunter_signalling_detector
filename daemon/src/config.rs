@@ -98,6 +98,14 @@ pub struct Config {
     /// `127.0.0.1` to expose it only locally. An unparsable value falls back to
     /// `0.0.0.0` with a warning rather than failing to start.
     pub bind_address: String,
+    /// Explicit opt-in; raw QMDL/ZIP export also requires a loopback bind.
+    pub allow_raw_downloads: bool,
+    /// Explicit opt-in for outbound, redacted notifications.
+    pub allow_external_notifications: bool,
+    /// Explicit opt-in for sensitive raw recording upload (off by default).
+    pub allow_raw_uploads: bool,
+    /// Rotate into a new recording at this compressed QMDL size (MiB).
+    pub rotate_recording_mb: u64,
     /// Debug mode
     pub debug_mode: bool,
     /// Internal device name
@@ -219,6 +227,10 @@ impl Default for Config {
             qmdl_store_path: "/data/rayhunter/qmdl".to_string(),
             port: 8080,
             bind_address: "0.0.0.0".to_string(),
+            allow_raw_downloads: false,
+            allow_external_notifications: false,
+            allow_raw_uploads: false,
+            rotate_recording_mb: 64,
             debug_mode: false,
             device: Device::Orbic,
             ui_level: UiLevel::Subtle,
@@ -233,12 +245,12 @@ impl Default for Config {
             gotify_url: None,
             gotify_token: None,
             enabled_notifications: vec![NotificationType::Warning, NotificationType::LowBattery],
-            auto_check_updates: true,
+            auto_check_updates: false,
             clock_sync_mode: ClockSyncMode::Prompt,
             min_space_to_start_recording_mb: 1,
             min_space_to_continue_recording_mb: 1,
-            max_recording_store_size_mb: 0,
-            max_recording_age_days: 0,
+            max_recording_store_size_mb: 256,
+            max_recording_age_days: 7,
             gps_mode: GpsMode::Disabled,
             gps_fixed_latitude: None,
             gps_fixed_longitude: None,
@@ -253,6 +265,13 @@ impl Default for Config {
 }
 
 impl Config {
+    pub fn raw_downloads_allowed(&self) -> bool {
+        self.allow_raw_downloads
+            && self
+                .bind_address
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    }
     pub fn wifi_config(&self) -> wifi_station::WifiConfig {
         let (wpa_bin, hostapd_conf, ctrl_interface) = match self.device {
             Device::Tmobile | Device::Wingtech => (
@@ -363,6 +382,23 @@ mod tests {
     use rayhunter::diag_device::{LOG_CODES_FOR_RAW_PACKET_LOGGING, LOG_CODES_SIGNALLING_ONLY};
     use std::collections::HashSet;
 
+    #[test]
+    fn legacy_config_does_not_opt_into_external_transmission_or_experimental_detectors() {
+        let cfg: Config = toml::from_str("ntfy_url = \"https://example.invalid/topic\"\n").unwrap();
+        assert!(!cfg.allow_external_notifications);
+        assert!(!cfg.allow_raw_uploads);
+        assert!(!cfg.raw_downloads_allowed());
+        assert!(!cfg.auto_check_updates);
+        assert!(!cfg.analyzers.lpp_location_request && !cfg.analyzers.lpp_location_tracking);
+        assert_eq!(
+            (
+                cfg.rotate_recording_mb,
+                cfg.max_recording_store_size_mb,
+                cfg.max_recording_age_days
+            ),
+            (64, 256, 7)
+        );
+    }
     #[test]
     fn capture_profile_defaults_to_full() {
         assert_eq!(CaptureProfile::default(), CaptureProfile::Full);

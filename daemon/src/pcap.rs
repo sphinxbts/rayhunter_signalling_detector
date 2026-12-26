@@ -36,6 +36,12 @@ pub async fn get_pcap(
     State(state): State<Arc<ServerState>>,
     Path(mut qmdl_name): Path<String>,
 ) -> Result<Response, (StatusCode, String)> {
+    if !state.config.raw_downloads_allowed() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Raw export disabled; requires explicit opt-in and loopback API bind".into(),
+        ));
+    }
     let qmdl_store = state.qmdl_store_lock.read().await;
     if qmdl_name.ends_with("pcapng") {
         qmdl_name = qmdl_name.trim_end_matches(".pcapng").to_string();

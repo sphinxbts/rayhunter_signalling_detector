@@ -95,7 +95,7 @@ pub fn decode_rrlp_apdu(bytes: &[u8]) -> Option<RrlpApdu> {
             2 => RrlpComponent::AssistanceData,
             3 => RrlpComponent::AssistanceDataAck,
             4 => RrlpComponent::ProtocolError,
-            _ => RrlpComponent::Other,
+            _ => return None,
         }
     };
     Some(RrlpApdu {
@@ -127,12 +127,17 @@ fn rrlp_apdu_from_application_information(l3: &[u8]) -> Option<&[u8]> {
     if *l3.get(1)? != MT_APPLICATION_INFORMATION {
         return None;
     }
-    if l3.get(2)? & 0x0f != APDU_ID_RRLP {
+    // Require the unsegmented donor transport form. Flags/segmentation
+    // semantics and direction are not validated on the TP-Link capture.
+    if *l3.get(2)? != APDU_ID_RRLP {
         return None;
     }
     let length = *l3.get(3)? as usize;
     let start = 4usize;
     let end = start.checked_add(length)?;
+    if end != l3.len() {
+        return None;
+    }
     l3.get(start..end)
 }
 
@@ -155,7 +160,7 @@ impl Analyzer for RrlpLocationAnalyzer {
     }
 
     fn get_version(&self) -> u32 {
-        1
+        2
     }
 
     fn analyze_information_element(
@@ -167,18 +172,30 @@ impl Analyzer for RrlpLocationAnalyzer {
         let InformationElement::GsmSignalling(gsm) = ie else {
             return None;
         };
+        // GSM-specific dedicated channels only. Never infer 2G availability
+        // from an LTE/UMTS packet or from an enabled config switch.
+        if !matches!(
+            gsm.channel,
+            crate::gsmtap::UmSubtype::Sdcch
+                | crate::gsmtap::UmSubtype::Sdcch4
+                | crate::gsmtap::UmSubtype::Sdcch8
+                | crate::gsmtap::UmSubtype::TchF
+                | crate::gsmtap::UmSubtype::TchH
+        ) {
+            return None;
+        }
         let apdu_bytes = rrlp_apdu_from_application_information(&gsm.bytes)?;
         let apdu = decode_rrlp_apdu(apdu_bytes)?;
 
         let event = match apdu.component {
             RrlpComponent::MeasurePositionRequest => Event {
                 event_type: EventType::Low,
-                message: "Network requested this device's location over RRLP (2G positioning)"
+                message: "RRLP (2G) location request component observed; direction and attribution unverified"
                     .to_string(),
             },
             RrlpComponent::MeasurePositionResponse => Event {
                 event_type: EventType::Low,
-                message: "This device reported its position to the network over RRLP (2G)"
+                message: "RRLP (2G) location response component observed; direction, contents and success unverified"
                     .to_string(),
             },
             RrlpComponent::AssistanceData => Event {
@@ -294,7 +311,7 @@ mod tests {
         assert!(
             event
                 .message
-                .contains("requested this device's location over RRLP"),
+                .contains("location request component observed"),
             "unexpected message: {}",
             event.message
         );
@@ -307,7 +324,11 @@ mod tests {
             .analyze_information_element(&gsm(APP_MSR_RSP), 1, ts())
             .expect("must produce an event");
         assert_eq!(event.event_type, EventType::Low);
-        assert!(event.message.contains("reported its position"));
+        assert!(
+            event
+                .message
+                .contains("location response component observed")
+        );
     }
 
     #[test]
