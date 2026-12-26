@@ -16,3 +16,12 @@ Rust toolchain 1.98.0, host x86_64 Linux; no physical hotspot connected.
 All SMS, RRLP/LPP and null-paging fixtures are synthetic or donor reference
 vectors. A passing fixture test is not proof of M7350 capture coverage. No
 live deployment, real-packet recall, false-positive rate, recovery or soak claim.
+
+## Initial combined ARMv7 cross-build
+
+- Source on GitHub: f9159b97cce8702fc88ea2e5538d8a460cc4fe6f (tree 250335e98c5f2b14574eb8c6dc4d2bba81bfd235).
+- `rustup target add armv7-unknown-linux-musleabihf` and `cargo build-daemon-firmware-devel --locked`: succeeded.
+- Rust toolchain's `rust-objcopy --strip-all`: succeeded. ELF32 ARM EABI5, little endian, hard-float ABI, statically linked.
+- Stripped daemon size: 9,165,640 bytes.
+- SHA-256 of the stripped development build: `e628a558fb5d18a7621c73495ba02e778ccd06246ef92ab8be02c0ac154b31fd`.
+- The normal firmware profile with its post-quantum TLS backend, later follow-up revision's cross-build, hardware startup and baseline rollback build are not verified. This binary is build evidence only and is not published for flashing.
