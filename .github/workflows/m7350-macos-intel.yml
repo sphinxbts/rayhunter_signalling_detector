@@ -1,0 +1,68 @@
+name: M7350 Intel macOS package
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/m7350-macos-intel.yml'
+      - 'scripts/package-m7350-macos.sh'
+      - 'installer/**'
+      - 'daemon/**'
+      - 'lib/**'
+      - 'telcom-parser/**'
+      - 'dist/**'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'package-lock.json'
+      - 'rust-toolchain.toml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arm-daemon:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build -w daemon/web
+      - run: rustup toolchain install && rustup target add armv7-unknown-linux-musleabihf && rustup component add llvm-tools
+      - run: cargo build-daemon-firmware-devel --locked
+      - name: Strip and check ARMv7 daemon
+        run: |
+          mkdir -p staging
+          sysroot="$(rustc --print sysroot)"
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          LD_LIBRARY_PATH="$sysroot/lib:${LD_LIBRARY_PATH:-}" "$sysroot/lib/rustlib/$host/bin/rust-objcopy" --strip-all target/armv7-unknown-linux-musleabihf/firmware-devel/rayhunter-daemon staging/rayhunter-daemon
+          file staging/rayhunter-daemon | grep -E 'ELF 32-bit.*ARM.*statically linked'
+          sha256sum staging/rayhunter-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m7350-armv7-daemon
+          path: staging/rayhunter-daemon
+          if-no-files-found: error
+
+  intel-macos:
+    needs: arm-daemon
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: m7350-armv7-daemon
+          path: staging
+      - run: rustup toolchain install
+      - run: scripts/package-m7350-macos.sh "$PWD/staging/rayhunter-daemon" "$PWD/package"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rayhunter-signalling-detector-m7350-macos-intel
+          path: package/*.zip*
+          if-no-files-found: error
