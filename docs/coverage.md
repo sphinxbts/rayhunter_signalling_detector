@@ -9,7 +9,7 @@ This is a source review and fixture plan, not a report of live observed coverage
 | GSM RR 0x512f dedicated channels | RRLP application information | donor test vectors | synthetic only | GSM traffic, direction and channel verification |
 | Legacy GSM/UMTS circuit-switched SMS | no validated CP/RP adapter | none | unavailable | reliable direction and session metadata |
 | IMS SMS | no adapter | none | unavailable | decoded IMS SMS transport |
-| Null paging (legacy CS) | normalized session tracker only | synthetic abort, services, reset, timeout, overlap | fixture only / live unavailable | attribution, abort and complete service visibility |
+| Null paging (legacy CS) | normalized session tracker and synthetic JSON replay | explicit abort + separate finalization, service exclusions, gap/rotation/reset, timeout, overlap | fixture only / live unavailable | attributable start and positive abort, complete bidirectional CS service visibility; see [field mapping](null-paging.md) |
 | LTE paging | IMSI paging from Orbic | donor RRC vectors | untested on device | permanent identity paging |
 | LTE ML1 measurements | Orbic measurement and cell consistency | donor tests | untested on device | calibrated TP-Link data |
 

@@ -25,3 +25,29 @@ live deployment, real-packet recall, false-positive rate, recovery or soak claim
 - Stripped daemon size: 9,165,640 bytes.
 - SHA-256 of the stripped development build: `e628a558fb5d18a7621c73495ba02e778ccd06246ef92ab8be02c0ac154b31fd`.
 - The normal firmware profile with its post-quantum TLS backend, later follow-up revision's cross-build, hardware startup and baseline rollback build are not verified. This binary is build evidence only and is not published for flashing.
+
+## D1–D4: null-paging session classifier (synthetic, 2026-12-26)
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all --check` | Passed |
+| `cargo test --locked --offline -p rayhunter --lib` | 189 passed, 0 failed (11 null-paging unit tests) |
+| `cargo test --locked -p rayhunter-check` | 10 passed, 0 failed (2 synthetic replay tests); locked dependencies downloaded, no lockfile change |
+| `npm run check -w daemon/web` | 0 errors, 0 warnings |
+| `npm run test -w daemon/web` | 5 passed, 0 failed |
+| `npm run build -w daemon/web` | Successful |
+
+The synthetic replay test reports one Low-severity finding and rejects
+malformed/truncated JSON, unsupported evidence labels, missing coverage
+flags and unsupported schema versions. Type 0 exclusion is exercised at
+the normalized-service boundary, not from a validated CS SMS recording.
+No live adapter, production device build or hardware detection validation
+was performed for this milestone. See [null-paging.md](null-paging.md) for
+the field mapping and replay contract.
+
+Actual CLI invocation:
+`cargo run --locked --offline -p rayhunter-check -- --null-paging-fixture --path check/fixtures/null-paging-synthetic.json`
+returned exactly one event from 29 observations, with
+`evidence_level: synthetic`, `live_available: false`, `severity: Low`,
+and the expected event ID/message. A truncated fixture CLI invocation
+returned exit code 2 with no report.

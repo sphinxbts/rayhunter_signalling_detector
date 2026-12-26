@@ -649,6 +649,10 @@
                             label="Silent Type 0 SMS (LTE NAS) (experimental)"
                             bind:checked={config.analyzers.silent_sms}
                         />
+                        <p class="text-sm">
+                            Null paging (2G/3G CS): Unavailable on this capture profile.
+                            Synthetic offline replay only; no live alerts.
+                        </p>
                         <CheckboxField
                             id="imsi_requested"
                             label="IMSI Requested Heuristic"

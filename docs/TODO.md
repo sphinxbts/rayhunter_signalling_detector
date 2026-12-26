@@ -51,10 +51,12 @@
 
 ## D · P1 — Implement SnoopSnitch-style null paging
 
-- [ ] **D1** Map SnoopSnitch’s `domain = 0`, `mobile_term`, `t_abort`, `t_call`, `t_sms` and `t_locupd` to observed fields per transport. Document any unresolved mapping. Require reliable attribution to this modem. Keep any proposed LTE-specific analogue separately named and disabled until validated.
-- [ ] **D2** Add `null_paging` as a bounded session tracker. Open a candidate on an attributable mobile-terminated session. Track service evidence until finalization. Emit **Aborted incoming session consistent with null paging** only when an explicit abort is observed and call, SMS and location update can all be excluded.
-- [ ] **D3** Treat a page alone, timeout, missing log segment or unexplained release as inconclusive. Expire stale entries and handle handovers, retransmissions, modem resets and recording rotation without carrying stale state into unrelated sessions.
-- [ ] **D4** Test an aborted session, late-arriving SMS, normal call, location update, another subscriber’s page, repeated page, overlapping sessions, truncated recording and timeout. Include an incoming Type 0 SMS that must suppress the null-paging candidate for that session.
+- [x] **D1** Map SnoopSnitch’s `domain = 0`, `mobile_term`, `t_abort`, `t_call`, `t_sms` and `t_locupd` to observed fields per transport. Document any unresolved mapping. Require reliable attribution to this modem. Keep any proposed LTE-specific analogue separately named and disabled until validated.
+- [x] **D2** Add `null_paging` as a bounded session tracker. Open a candidate on an attributable mobile-terminated session. Track service evidence until finalization. Emit **Aborted incoming session consistent with null paging** only when an explicit abort is observed and call, SMS and location update can all be excluded.
+- [x] **D3** Treat a page alone, timeout, missing log segment or unexplained release as inconclusive. Expire stale entries and handle handovers, retransmissions, modem resets and recording rotation without carrying stale state into unrelated sessions.
+- [x] **D4** Test an aborted session, late-arriving SMS, normal call, location update, another subscriber’s page, repeated page, overlapping sessions, truncated recording and timeout. Include an incoming Type 0 SMS that must suppress the null-paging candidate for that session.
+
+**Implementation status:** D1–D4 are complete for the documented mapping, normalized tracker and synthetic replay path. Live M7350 validation is still open under B3, B4 and G3; no live null-paging alerts are available. See [field mapping, replay commands and limitations](null-paging.md).
 
 **Pass when** only the complete qualifying session produces one low-confidence event. If the modem cannot supply the required session evidence, keep offline tests and show “Unavailable on this capture profile”. Never substitute a count of unanswered pages.
 

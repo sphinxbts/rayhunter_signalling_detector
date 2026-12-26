@@ -1,0 +1,317 @@
+{
+  "schema_version": 1,
+  "evidence_level": "synthetic",
+  "observations": [
+    {
+      "elapsed_ms": 0,
+      "observation": {
+        "kind": "incoming",
+        "session_id": 1,
+        "transport": "gsm_cs",
+        "attribution": "this_modem",
+        "coverage": {
+          "continuous": true,
+          "call": true,
+          "sms": true,
+          "location_update": true
+        }
+      }
+    },
+    {
+      "elapsed_ms": 100,
+      "observation": {
+        "kind": "incoming",
+        "session_id": 2,
+        "transport": "gsm_cs",
+        "attribution": "this_modem",
+        "coverage": {
+          "continuous": true,
+          "call": true,
+          "sms": true,
+          "location_update": true
+        }
+      }
+    },
+    {
+      "elapsed_ms": 200,
+      "observation": {
+        "kind": "page",
+        "session_id": 1,
+        "attribution": "this_modem"
+      }
+    },
+    {
+      "elapsed_ms": 300,
+      "observation": {
+        "kind": "explicit_abort",
+        "session_id": 1
+      }
+    },
+    {
+      "elapsed_ms": 400,
+      "observation": {
+        "kind": "explicit_abort",
+        "session_id": 2
+      }
+    },
+    {
+      "elapsed_ms": 500,
+      "observation": {
+        "kind": "service",
+        "session_id": 2,
+        "service": "type_zero_sms"
+      }
+    },
+    {
+      "elapsed_ms": 600,
+      "observation": {
+        "kind": "finalize",
+        "session_id": 1,
+        "attribution": "this_modem",
+        "coverage": {
+          "continuous": true,
+          "call": true,
+          "sms": true,
+          "location_update": true
+        }
+      }
+    },
+    {
+      "elapsed_ms": 700,
+      "observation": {
+        "kind": "finalize",
+        "session_id": 2,
+        "attribution": "this_modem",
+        "coverage": {
+          "continuous": true,
+          "call": true,
+          "sms": true,
+          "location_update": true
+        }
+      }
+    },
+    {
+      "elapsed_ms": 800,
+      "observation": {
+        "kind": "incoming",
+        "session_id": 3,
+        "transport": "gsm_cs",
+        "attribution": "this_modem",
+        "coverage": {
+          "continuous": true,
+          "call": true,
+          "sms": true,
+          "location_update": true
+        }
+      }
+    },
+    {
+      "elapsed_ms": 900,
+      "observation": {
+        "kind": "service",
+        "session_id": 3,
+        "service": "call"
+      }
+    },
+    {
+      "elapsed_ms": 1000,
+      "observation": {
+        "kind": "explicit_abort",
+        "session_id": 3
+      }
+    },
+    {
+      "elapsed_ms": 1100,
+      "observation": {
+        "kind": "finalize",
+        "session_id": 3,
+        "attribution": "this_modem",
+        "coverage": {
+          "continuous": true,
+          "call": true,
+          "sms": true,
+          "location_update": true
+        }
+      }
+    },
+    {
+      "elapsed_ms": 1200,
+      "observation": {
+        "kind": "incoming",
+        "session_id": 4,
+        "transport": "gsm_cs",
+        "attribution": "this_modem",
+        "coverage": {
+          "continuous": true,
+          "call": true,
+          "sms": true,
+          "location_update": true
+        }
+      }
+    },
+    {
+      "elapsed_ms": 1300,
+      "observation": {
+        "kind": "service",
+        "session_id": 4,
+        "service": "location_update"
+      }
+    },
+    {
+      "elapsed_ms": 1400,
+      "observation": {
+        "kind": "explicit_abort",
+        "session_id": 4
+      }
+    },
+    {
+      "elapsed_ms": 1500,
+      "observation": {
+        "kind": "finalize",
+        "session_id": 4,
+        "attribution": "this_modem",
+        "coverage": {
+          "continuous": true,
+          "call": true,
+          "sms": true,
+          "location_update": true
+        }
+      }
+    },
+    {
+      "elapsed_ms": 1600,
+      "observation": {
+        "kind": "page",
+        "session_id": 5,
+        "attribution": "other_subscriber"
+      }
+    },
+    {
+      "elapsed_ms": 1700,
+      "observation": {
+        "kind": "explicit_abort",
+        "session_id": 5
+      }
+    },
+    {
+      "elapsed_ms": 1800,
+      "observation": {
+        "kind": "finalize",
+        "session_id": 5,
+        "attribution": "this_modem",
+        "coverage": {
+          "continuous": true,
+          "call": true,
+          "sms": true,
+          "location_update": true
+        }
+      }
+    },
+    {
+      "elapsed_ms": 1900,
+      "observation": {
+        "kind": "incoming",
+        "session_id": 6,
+        "transport": "gsm_cs",
+        "attribution": "this_modem",
+        "coverage": {
+          "continuous": true,
+          "call": true,
+          "sms": true,
+          "location_update": true
+        }
+      }
+    },
+    {
+      "elapsed_ms": 2000,
+      "observation": {
+        "kind": "explicit_abort",
+        "session_id": 6
+      }
+    },
+    {
+      "elapsed_ms": 2100,
+      "observation": {
+        "kind": "gap"
+      }
+    },
+    {
+      "elapsed_ms": 2200,
+      "observation": {
+        "kind": "finalize",
+        "session_id": 6,
+        "attribution": "this_modem",
+        "coverage": {
+          "continuous": true,
+          "call": true,
+          "sms": true,
+          "location_update": true
+        }
+      }
+    },
+    {
+      "elapsed_ms": 2300,
+      "observation": {
+        "kind": "incoming",
+        "session_id": 7,
+        "transport": "lte_nas",
+        "attribution": "this_modem",
+        "coverage": {
+          "continuous": true,
+          "call": true,
+          "sms": true,
+          "location_update": true
+        }
+      }
+    },
+    {
+      "elapsed_ms": 2400,
+      "observation": {
+        "kind": "explicit_abort",
+        "session_id": 7
+      }
+    },
+    {
+      "elapsed_ms": 2500,
+      "observation": {
+        "kind": "finalize",
+        "session_id": 7,
+        "attribution": "this_modem",
+        "coverage": {
+          "continuous": true,
+          "call": true,
+          "sms": true,
+          "location_update": true
+        }
+      }
+    },
+    {
+      "elapsed_ms": 2600,
+      "observation": {
+        "kind": "incoming",
+        "session_id": 8,
+        "transport": "gsm_cs",
+        "attribution": "this_modem",
+        "coverage": {
+          "continuous": true,
+          "call": true,
+          "sms": true,
+          "location_update": true
+        }
+      }
+    },
+    {
+      "elapsed_ms": 2700,
+      "observation": {
+        "kind": "explicit_abort",
+        "session_id": 8
+      }
+    },
+    {
+      "elapsed_ms": 2800,
+      "observation": {
+        "kind": "end_of_recording"
+      }
+    }
+  ]
+}

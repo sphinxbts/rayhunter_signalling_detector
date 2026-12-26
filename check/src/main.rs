@@ -20,12 +20,16 @@ use walkdir::WalkDir;
 use crate::json::IncrementalJsonWriter;
 
 mod json;
+mod null_paging_fixture;
 
 #[derive(Parser, Debug)]
 #[command(version, about)]
 struct Args {
     #[arg(short = 'p', long, help = "A file or directory of packet captures")]
     path: PathBuf,
+
+    #[arg(long, conflicts_with_all = ["pcapify", "show_skipped", "config"], help = "Replay a synthetic normalized null-paging JSON fixture; NOT QMDL/PCAP or a device-verified report")]
+    null_paging_fixture: bool,
 
     #[arg(short = 'P', long, help = "Convert qmdl files to pcap after analysis")]
     pcapify: bool,
@@ -317,6 +321,13 @@ async fn pcapify(qmdl_path: &PathBuf) {
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
+    if args.null_paging_fixture {
+        if let Err(e) = null_paging_fixture::run(&args.path, args.json.as_deref()) {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+        return;
+    }
     let level = if args.debug {
         log::LevelFilter::Debug
     } else if args.quiet {
