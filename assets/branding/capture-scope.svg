@@ -1,135 +1,166 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1200" viewBox="0 0 1500 1200" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1458" viewBox="0 0 1500 1458" role="img" aria-labelledby="title description">
   <title id="title">What Rayhunter actually captures on the TP-Link M7350</title>
   <desc id="description">The hotspot's own mobile modem provides requested diagnostic records to Rayhunter, which stores QMDL recordings and decodes available signalling. The diagram lists LTE signalling, measurements, security negotiations and profile-dependent user IP, as well as outputs and important limits.</desc>
   <defs>
-    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#081423"/>
-      <stop offset="1" stop-color="#12283d"/>
+    <linearGradient id="canvas" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fafafa"/>
+      <stop offset="1" stop-color="#f2f2f5"/>
     </linearGradient>
-    <pattern id="grid" width="56" height="56" patternUnits="userSpaceOnUse">
-      <path d="M56 0H0V56" fill="none" stroke="#88b9d1" stroke-opacity=".065"/>
-    </pattern>
-    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto-start-reverse" markerUnits="strokeWidth">
-      <path d="M0 0L10 5 0 10Z" fill="#66d7e5"/>
+    <linearGradient id="flow-panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#fcfcfd"/>
+    </linearGradient>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6.8" refY="4" orient="auto-start-reverse" markerUnits="strokeWidth">
+      <path d="M1 1L7 4 1 7" fill="none" stroke="#0068cf" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
     </marker>
     <style>
-      text { font-family: Arial, Helvetica, sans-serif; fill: #f0f7ff; }
-      .main-title { font-size: 45px; font-weight: 700; letter-spacing: -.5px; }
-      .subtitle { font-size: 26px; fill: #bdcfe0; }
-      .section { font-size: 30px; font-weight: 700; }
-      .cardtitle { font-size: 29px; font-weight: 700; }
-      .smalltitle { font-size: 22px; font-weight: 700; letter-spacing: .8px; }
-      .body { font-size: 24px; fill: #d7e7f2; }
-      .note { font-size: 23px; fill: #c1d4e4; }
-      .flow { font-size: 22px; fill: #79e1e9; font-weight: 700; }
-      .aqua { fill: #76e3e7; }
-      .green { fill: #a4e7b5; }
-      .amber { fill: #ffc471; }
-      .violet { fill: #b6b9ff; }
-      .red { fill: #ffabaa; }
-      .border { stroke: #425f76; stroke-width: 1.6; fill: #142a40; }
-      .source { fill: #10233a; stroke: #42637f; stroke-width: 1.8; }
-      .iconline { stroke: #7edfe9; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+      text { font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Liberation Sans", Arial, sans-serif; fill: #1d1d1f; }
+      .main-title { font-size: 58px; font-weight: 700; letter-spacing: -1.6px; }
+      .subtitle { font-size: 28px; fill: #454549; }
+      .section { font-size: 34px; font-weight: 700; letter-spacing: -.5px; }
+      .cardtitle { font-size: 30px; font-weight: 700; letter-spacing: -.45px; }
+      .body { font-size: 24px; fill: #252528; }
+      .note { font-size: 23px; fill: #4d4d52; }
+      .flow { font-size: 21px; fill: #005bb8; font-weight: 700; }
+      .item-title { font-size: 24px; font-weight: 700; }
+      .card { fill: #fff; stroke: #dedee4; stroke-width: 1.4; }
+      .iconline { stroke-width: 3.2; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+      .sep { stroke: #ececf0; stroke-width: 1.4; }
     </style>
   </defs>
-  <rect width="1500" height="1200" rx="24" fill="url(#background)"/>
-  <rect width="1500" height="1200" rx="24" fill="url(#grid)"/>
-  <text x="44" y="67" class="main-title">What Rayhunter actually captures</text>
-  <text x="47" y="111" class="subtitle">TP-Link M7350 v8 · Only the hotspot’s own cellular modem is monitored.</text>
 
-  <!-- Capture path -->
+  <rect x="1" y="1" width="1498" height="1456" rx="38" fill="url(#canvas)" stroke="#dcdce1" stroke-width="2"/>
+  <text x="54" y="86" class="main-title">What Rayhunter actually captures</text>
+  <text x="56" y="132" class="subtitle">TP-Link M7350 v8 · Only the hotspot’s own cellular modem is monitored.</text>
+
+  <!-- One continuous pipeline of clearly labelled stages. -->
+  <rect x="44" y="172" width="1412" height="255" rx="28" fill="url(#flow-panel)" stroke="#dedee4" stroke-width="1.4"/>
   <g>
-    <rect x="44" y="150" width="410" height="199" rx="16" class="source"/>
-    <g class="iconline">
-      <path d="M75 219L98 173l23 46M88 197h20M82 208h32M98 173v46"/>
-      <path d="M73 174q-17 16 0 32M123 174q17 16 0 32"/>
-      <path d="M63 163q-27 27 0 54M133 163q27 27 0 54"/>
+    <rect x="76" y="194" width="70" height="70" rx="19" fill="#e9f3ff"/>
+    <g class="iconline" stroke="#0069ce" transform="translate(82 200)">
+      <path d="M19 54L29 16l10 38M17 54h24M23 39h12M21 47h16"/>
+      <circle cx="29" cy="12" r="3" fill="#0069ce" stroke="none"/>
+      <path d="M18 5q-9 7 0 14M40 5q9 7 0 14M10 0q-15 12 0 25M48 0q15 12 0 25"/>
     </g>
-    <text x="151" y="187" class="cardtitle">Cellular network</text>
-    <text x="64" y="248" class="body">Serving cell, broadcasts and</text>
-    <text x="64" y="279" class="body">neighbour measurements.</text>
-    <text x="64" y="315" class="note">Own modem’s radio exchange</text>
+    <text x="76" y="302" class="cardtitle">Cellular network</text>
+    <text x="76" y="338" class="body">Serving cell, broadcasts and</text>
+    <text x="76" y="369" class="body">neighbour measurements.</text>
+    <text x="76" y="402" class="note">Own modem’s radio exchange</text>
 
-    <path d="M467 249H530" stroke="#66d7e5" stroke-width="3" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
-    <text x="499" y="223" text-anchor="middle" class="flow">radio</text>
+    <path d="M447 309H524" class="iconline" stroke="#0068cf" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+    <text x="486" y="284" text-anchor="middle" class="flow">radio</text>
 
-    <rect x="544" y="150" width="410" height="199" rx="16" class="source"/>
-    <g class="iconline">
-      <rect x="566" y="172" width="78" height="48" rx="10"/>
-      <rect x="582" y="185" width="45" height="22" rx="3"/>
-      <path d="M590 199v-4M598 199v-7M606 199v-10M614 199v-13" stroke-width="3"/>
+    <rect x="557" y="194" width="70" height="70" rx="19" fill="#e4f6f5"/>
+    <g class="iconline" stroke="#087e83" transform="translate(564 201)">
+      <rect x="3" y="12" width="51" height="35" rx="9"/>
+      <rect x="13" y="21" width="30" height="14" rx="3"/>
+      <path d="M19 31v-3M25 31v-6M31 31v-9M37 31v-12"/>
+      <path d="M24 42h9"/>
     </g>
-    <text x="663" y="187" class="cardtitle">M7350 modem</text>
-    <text x="564" y="248" class="body">The hotspot’s own modem</text>
-    <text x="564" y="279" class="body">produces diagnostic records.</text>
-    <text x="564" y="315" class="note">Profile sets the requested logs</text>
+    <text x="557" y="302" class="cardtitle">M7350 modem</text>
+    <text x="557" y="338" class="body">The hotspot’s own modem</text>
+    <text x="557" y="369" class="body">produces diagnostic records.</text>
+    <text x="557" y="402" class="note">Profile sets the requested logs</text>
 
-    <path d="M967 249H1030" stroke="#66d7e5" stroke-width="3" marker-end="url(#arrow)"/>
-    <text x="999" y="223" text-anchor="middle" class="flow">DIAG</text>
+    <path d="M928 309H1005" class="iconline" stroke="#0068cf" marker-end="url(#arrow)"/>
+    <text x="967" y="284" text-anchor="middle" class="flow">DIAG</text>
 
-    <rect x="1044" y="150" width="412" height="199" rx="16" class="source"/>
-    <g class="iconline">
-      <path d="M1069 172h40l17 17v30h-57zM1109 172v17h17M1080 198h34M1080 210h22"/>
+    <rect x="1038" y="194" width="70" height="70" rx="19" fill="#e9f3ff"/>
+    <g class="iconline" stroke="#0069ce" transform="translate(1045 201)">
+      <path d="M14 4h23l11 11v38H14zM37 4v11h11M21 26h20M21 34h20M21 42h12"/>
+      <path d="M5 15v38h9" opacity=".55"/>
     </g>
-    <text x="1141" y="187" class="cardtitle">Rayhunter</text>
-    <text x="1065" y="248" class="body">Records available DIAG logs</text>
-    <text x="1065" y="279" class="body">as QMDL; decodes signalling.</text>
-    <text x="1065" y="315" class="note">Passive diagnostic analysis</text>
+    <text x="1038" y="302" class="cardtitle">Rayhunter</text>
+    <text x="1038" y="338" class="body">Records available DIAG logs</text>
+    <text x="1038" y="369" class="body">as QMDL; decodes signalling.</text>
+    <text x="1038" y="402" class="note">Passive diagnostic analysis</text>
   </g>
 
-  <text x="44" y="401" class="section">What the diagnostic logs can contain</text>
-  <text x="1455" y="401" class="note" text-anchor="end">Availability depends on profile, firmware and decoding.</text>
+  <text x="54" y="487" class="section">What the diagnostic logs can contain</text>
+  <text x="56" y="524" class="note">Availability depends on profile, firmware and decoding.</text>
 
+  <!-- Grouped, easily scanned capture categories. -->
   <g>
-    <rect x="44" y="426" width="692" height="171" rx="15" class="border"/>
-    <rect x="44" y="426" width="6" height="171" rx="3" fill="#76e3e7"/>
-    <text x="68" y="468" class="cardtitle aqua">LTE signalling</text>
-    <text x="68" y="508" class="body">RRC broadcasts, paging and connection events</text>
-    <text x="68" y="539" class="body">NAS attach, authentication, rejects and security</text>
-    <text x="68" y="570" class="body">LPP requests/responses; LTE Type 0 SMS when decoded</text>
+    <rect x="44" y="553" width="696" height="211" rx="25" class="card"/>
+    <rect x="74" y="577" width="60" height="60" rx="16" fill="#e9f3ff"/>
+    <g class="iconline" stroke="#0069ce" transform="translate(82 585)">
+      <path d="M1 23h7l5-9 6 18 7-25 7 25 6-9h4"/>
+    </g>
+    <text x="154" y="618" class="cardtitle">LTE signalling</text>
+    <text x="74" y="666" class="body">RRC broadcasts, paging and connection events</text>
+    <text x="74" y="699" class="body">NAS attach, authentication, rejects and security</text>
+    <text x="74" y="732" class="body">LPP requests/responses; LTE Type 0 SMS when decoded</text>
 
-    <rect x="764" y="426" width="692" height="171" rx="15" class="border"/>
-    <rect x="764" y="426" width="6" height="171" rx="3" fill="#a4e7b5"/>
-    <text x="788" y="468" class="cardtitle green">Serving &amp; neighbouring cells</text>
-    <text x="788" y="508" class="body">PCI, EARFCN/band, broadcast PLMN, ECI and TAC</text>
-    <text x="788" y="539" class="body">RSRP, RSRQ, RSSI and available timing observations</text>
-    <text x="788" y="570" class="body">ML1 / RRC measurements when supported and requested</text>
+    <rect x="760" y="553" width="696" height="211" rx="25" class="card"/>
+    <rect x="790" y="577" width="60" height="60" rx="16" fill="#e8f7ed"/>
+    <g class="iconline" stroke="#198344" transform="translate(798 585)">
+      <path d="M5 38V28M16 38V21M27 38V12M38 38V3" stroke-width="5"/>
+      <path d="M4 42h35" stroke-width="2"/>
+    </g>
+    <text x="870" y="618" class="cardtitle">Serving &amp; neighbouring cells</text>
+    <text x="790" y="666" class="body">PCI, EARFCN/band, broadcast PLMN, ECI and TAC</text>
+    <text x="790" y="699" class="body">RSRP, RSRQ, RSSI and available timing observations</text>
+    <text x="790" y="732" class="body">ML1 / RRC measurements when supported and requested</text>
 
-    <rect x="44" y="615" width="692" height="171" rx="15" class="border"/>
-    <rect x="44" y="615" width="6" height="171" rx="3" fill="#ffc471"/>
-    <text x="68" y="657" class="cardtitle amber">Security negotiations</text>
-    <text x="68" y="697" class="body">Observed RRC and NAS Security Mode Commands</text>
-    <text x="68" y="728" class="body">Ciphering (EEA) and integrity (EIA) selections</text>
-    <text x="68" y="759" class="body">Null selections flagged; not proof of active encryption</text>
+    <rect x="44" y="785" width="696" height="211" rx="25" class="card"/>
+    <rect x="74" y="809" width="60" height="60" rx="16" fill="#fff3e1"/>
+    <g class="iconline" stroke="#996000" transform="translate(82 817)">
+      <path d="M22 3l15 6v14c0 11-8 17-15 21-7-4-15-10-15-21V9z"/>
+      <path d="M22 14v11M22 31h.1"/>
+    </g>
+    <text x="154" y="850" class="cardtitle">Security negotiations</text>
+    <text x="74" y="898" class="body">Observed RRC and NAS Security Mode Commands</text>
+    <text x="74" y="931" class="body">Ciphering (EEA) and integrity (EIA) selections</text>
+    <text x="74" y="964" class="body">Null selections flagged; not proof of active encryption</text>
 
-    <rect x="764" y="615" width="692" height="171" rx="15" class="border"/>
-    <rect x="764" y="615" width="6" height="171" rx="3" fill="#b6b9ff"/>
-    <text x="788" y="657" class="cardtitle violet">Profile-dependent user IP</text>
-    <text x="788" y="697" class="body">Full / Forensic may include raw user IP traffic</text>
-    <text x="788" y="728" class="body">Signalling / Measurements exclude raw user IP logs</text>
-    <text x="788" y="759" class="body">Internal-flash guard restricts Full / Forensic</text>
+    <rect x="760" y="785" width="696" height="211" rx="25" class="card"/>
+    <rect x="790" y="809" width="60" height="60" rx="16" fill="#f1ecff"/>
+    <g class="iconline" stroke="#6747b7" transform="translate(798 817)">
+      <path d="M11 8v28M32 36V8M5 14l6-6 6 6M26 30l6 6 6-6"/>
+    </g>
+    <text x="870" y="850" class="cardtitle">Profile-dependent user IP</text>
+    <text x="790" y="898" class="body">Full / Forensic may include raw user IP traffic</text>
+    <text x="790" y="931" class="body">Signalling / Measurements exclude raw user IP logs</text>
+    <text x="790" y="964" class="body">Internal-flash guard restricts Full / Forensic</text>
   </g>
 
+  <!-- Outputs and capture boundaries get equal prominence. -->
   <g>
-    <rect x="44" y="816" width="692" height="262" rx="15" fill="#102b37" stroke="#3b7c82" stroke-width="1.8"/>
-    <text x="68" y="860" class="cardtitle aqua">What Rayhunter produces</text>
-    <text x="68" y="902" class="body" font-weight="700">Live dashboard</text>
-    <text x="68" y="931" class="note">Cell data, security observations and changes over time.</text>
-    <text x="68" y="965" class="body" font-weight="700">Analysis reports</text>
-    <text x="68" y="994" class="note">Warnings, incident counts and recording-local evidence.</text>
-    <text x="68" y="1028" class="body" font-weight="700">Local recordings &amp; optional export</text>
-    <text x="68" y="1057" class="note">QMDL / PCAP / ZIP downloads require explicit opt-in.</text>
+    <rect x="44" y="1020" width="696" height="306" rx="25" class="card"/>
+    <rect x="74" y="1043" width="48" height="48" rx="13" fill="#e9f3ff"/>
+    <g class="iconline" stroke="#0069ce" transform="translate(81 1050)" stroke-width="2.6">
+      <rect x="2" y="4" width="30" height="23" rx="4"/>
+      <path d="M8 16h4l4-7 4 12 3-5h4M17 27v6M10 33h14"/>
+    </g>
+    <text x="140" y="1076" class="cardtitle">What Rayhunter produces</text>
+    <text x="74" y="1120" class="item-title">Live dashboard</text>
+    <text x="74" y="1149" class="note">Cell data, security observations and changes over time.</text>
+    <path d="M74 1162H708" class="sep"/>
+    <text x="74" y="1196" class="item-title">Analysis reports</text>
+    <text x="74" y="1225" class="note">Warnings, incident counts and recording-local evidence.</text>
+    <path d="M74 1238H708" class="sep"/>
+    <text x="74" y="1271" class="item-title">Local recordings &amp; optional export</text>
+    <text x="74" y="1300" class="note">QMDL / PCAP / ZIP downloads require explicit opt-in.</text>
 
-    <rect x="764" y="816" width="692" height="262" rx="15" fill="#292735" stroke="#87555d" stroke-width="1.8"/>
-    <text x="788" y="860" class="cardtitle red">Outside the validated capture scope</text>
-    <text x="788" y="905" class="body">×  Other phones’ own cellular signalling,</text>
-    <text x="812" y="935" class="body">even if connected to the hotspot over Wi-Fi.</text>
-    <text x="788" y="969" class="body">×  SS7 core-network transactions.</text>
-    <text x="788" y="1003" class="body">×  No live null-paging adapter; no validated legacy</text>
-    <text x="812" y="1033" class="body">or IMS SMS decoder. 2G RRLP is conditional.</text>
+    <rect x="760" y="1020" width="696" height="306" rx="25" class="card"/>
+    <rect x="790" y="1043" width="48" height="48" rx="13" fill="#fdebec"/>
+    <g class="iconline" stroke="#b12535" transform="translate(797 1050)" stroke-width="2.6">
+      <circle cx="17" cy="17" r="14"/>
+      <path d="M7 27L27 7"/>
+    </g>
+    <text x="856" y="1076" class="cardtitle" style="font-size:28px;letter-spacing:-.3px">Outside the validated capture scope</text>
+    <text x="790" y="1120" class="body"><tspan fill="#ad2332" font-weight="700">×</tspan>  Other phones’ own cellular signalling,</text>
+    <text x="814" y="1151" class="body">even if connected to the hotspot over Wi-Fi.</text>
+    <path d="M790 1166H1426" class="sep"/>
+    <text x="790" y="1200" class="body"><tspan fill="#ad2332" font-weight="700">×</tspan>  SS7 core-network transactions.</text>
+    <path d="M790 1216H1426" class="sep"/>
+    <text x="790" y="1250" class="body"><tspan fill="#ad2332" font-weight="700">×</tspan>  No live null-paging adapter; no validated legacy</text>
+    <text x="814" y="1281" class="body">or IMS SMS decoder. 2G RRLP is conditional.</text>
   </g>
 
-  <path d="M44 1100H1456" stroke="#506c82" stroke-width="1.6"/>
-  <text x="44" y="1137" class="note">Requested records are not a guarantee of modem delivery. Experimental detectors still need real-device validation.</text>
-  <text x="44" y="1168" class="note">An alert does not establish an IMSI catcher, the location of a tower, or successful positioning. Raw captures can be sensitive.</text>
+  <rect x="44" y="1347" width="1412" height="84" rx="21" fill="#e9e9ee"/>
+  <circle cx="79" cy="1388" r="19" fill="#005bb8"/>
+  <path d="M79 1384v13M79 1377h.1" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+  <text x="115" y="1381" class="note">Requested records are not a guarantee of modem delivery. Experimental detectors still need real-device validation.</text>
+  <text x="115" y="1412" class="note">An alert does not establish an IMSI catcher, the location of a tower, or successful positioning. Raw captures can be sensitive.</text>
 </svg>
