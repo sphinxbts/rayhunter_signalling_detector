@@ -1,5 +1,15 @@
 # Rayhunter Signalling Detector
 
+![Illustration of a TP-Link M7350-style hotspot observing cellular signalling from surrounding LTE towers, with one highlighted for review.](assets/branding/banner-1500x500.webp)
+
+[![CI](https://github.com/sphinxbts/rayhunter_signalling_detector/actions/workflows/main.yml/badge.svg?branch=main)](https://github.com/sphinxbts/rayhunter_signalling_detector/actions/workflows/main.yml)
+[![M7350 Intel macOS package](https://github.com/sphinxbts/rayhunter_signalling_detector/actions/workflows/m7350-macos-intel.yml/badge.svg?branch=main)](https://github.com/sphinxbts/rayhunter_signalling_detector/actions/workflows/m7350-macos-intel.yml)
+[![Device: TP-Link M7350 v8](https://img.shields.io/badge/device-TP--Link%20M7350%20v8-475569)](#running-on-the-tp-link-m7350)
+[![Upstream: Rayhunter v0.13.0](https://img.shields.io/badge/upstream-Rayhunter%20v0.13.0-0ea5e9)](https://github.com/EFForg/rayhunter/tree/v0.13.0)
+[![Rust 1.98.0](https://img.shields.io/badge/Rust-1.98.0-f97316?logo=rust)](rust-toolchain.toml)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+[![Detection: passive analysis](https://img.shields.io/badge/detection-passive%20analysis-22c55e)](#changes-from-eff-rayhunter-v0130)
+
 This is an experimental version of [EFF's Rayhunter](https://github.com/EFForg/rayhunter), based on [v0.13.0](https://github.com/EFForg/rayhunter/tree/v0.13.0). The main target is the TP-Link M7350 v8 LTE hotspot, including units with no microSD card.
 
 Rayhunter records signalling from the hotspot's own cellular modem and looks for indications of IMSI catchers (false base stations). This version brings additional detectors from Orbic-Rayhunter and related projects to the TP-Link, adds live cell information to the dashboard, and makes recordings manageable on a device with very little internal storage.
