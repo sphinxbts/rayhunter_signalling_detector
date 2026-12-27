@@ -116,3 +116,12 @@ execution sandbox; the successful run used an isolated writable TMPDIR. See
 [selective Orbic roadmap](ORBIC-ROADMAP.md). These are host and synthetic
 tests; active-SIM M7350 v8 validation, missing-SD storage calibration,
 Telnet closure, and a hardware soak are not established.
+
+
+ARMv7 development firmware cross-build (2026-12-27):
+`cargo build-daemon-firmware-devel --locked --offline` passed (5m 11s).
+Target `armv7-unknown-linux-musleabihf`: static ELF32, EABI5 hard-float,
+unstripped, 17,394,856 bytes; SHA-256
+`d5fc0c38adde85f98a758aeb346e6a504e767edf07b9118d0fb355fa13ccfa29`.
+This is a compilation gate, not verification of production TLS, a newly
+packaged Intel Mac installer, or actual M7350 deployment.
