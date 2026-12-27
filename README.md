@@ -77,7 +77,7 @@ Other changes include configurable recording rotation and retention, free-space 
 
 The package contains the Rayhunter ARMv7 daemon (including its web interface) and a host-side TP-Link installer. It is not a replacement router firmware image.
 
-For an Intel Mac, download the ZIP from a successful [M7350 Intel macOS package workflow](https://github.com/sphinxbts/rayhunter_signalling_detector/actions/workflows/m7350-macos-intel.yml). Extract it and, on your own isolated hotspot, follow the [installation and recovery guide](docs/m7350-install-build.md). For a v8 without an SD card the command is:
+For an Intel Mac, download the ZIP and its SHA-256 checksum from the [M7350 development release](https://github.com/sphinxbts/rayhunter_signalling_detector/releases/tag/v0.13.0-m7350-devel.1). Verify the ZIP against the checksum before extracting it. Newer development builds may be available from the [M7350 Intel macOS package workflow](https://github.com/sphinxbts/rayhunter_signalling_detector/actions/workflows/m7350-macos-intel.yml). On your own isolated hotspot, follow the [installation and recovery guide](docs/m7350-install-build.md). For a v8 without an SD card the command is:
 
 ```sh
 chmod +x installer
