@@ -10,3 +10,8 @@
 - E: Independent LPP checks, scoped LPP incident ledger and response indications; successful fixes unknown, RRLP 2G input gate and donor reference replay, ML1 coverage warnings. Representative shared Harness replay; full donor/live evidence pending. E2 software complete. See [location-incidents-privacy.md](location-incidents-privacy.md).
 - F: F3 software controls and host tests complete; hardware and general management security remain open. Report v3 with original events, incident and packet reference, coverage API/UI, last emitted observations, and LPP/same-packet correlation. Opt-in redacted notifications, loopback-only opt-in raw downloads, opt-in raw WebDAV, rotation and soft limits; last valid non-triggering input, complete management authentication and physical retention/privacy validation remain pending. Default web bind remains 0.0.0.0.
 - G: Host and web tests; initial ARMv7 development cross-build passed. Latest development-profile ARMv7 daemon and static Linux x64 installer built and package tested. Full production build, soak, recovery and live validation remain pending.
+
+
+## Follow-on Orbic roadmap
+
+See [ORBIC-ROADMAP.md](ORBIC-ROADMAP.md) for the live LTE cell panel, security, detector changes, and hardware limitations. T-OR-115 and T-OR-116 are deferred; new experimental analyzers remain off by default.

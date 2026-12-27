@@ -71,8 +71,8 @@ enum Command {
 
 #[derive(Parser, Debug)]
 struct InstallTpLink {
-    /// Do not enforce use of SD card. All data will be stored in /mnt/card regardless, which means
-    /// that if an SD card is later added, your existing installation is shadowed!
+    /// Use limited internal storage (/cache/rayhunter-data) instead of a microSD card.
+    /// Verify free space and use conservative storage limits.
     #[arg(long)]
     skip_sdcard: bool,
 

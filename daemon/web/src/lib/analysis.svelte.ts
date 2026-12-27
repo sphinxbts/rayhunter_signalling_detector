@@ -77,6 +77,7 @@ export type PacketAnalysis = {
     packet_timestamp: Date;
     events: Event[];
     incident?: IncidentObservation;
+    additional_events?: { analyzer_index: number; event: NonNullable<Event> }[];
 };
 
 export type EventType = 'Informational' | 'Low' | 'Medium' | 'High';
@@ -116,6 +117,7 @@ function get_rows(row_jsons: any[]): AnalysisRow[] {
                 packet_timestamp: new Date(row_json.packet_timestamp),
                 events,
                 incident: row_json.incident,
+                additional_events: (row_json.additional_events ?? []).map((e: any) => ({analyzer_index: e.analyzer_index, event: get_event(e.event)!})),
             });
         }
     }
@@ -137,7 +139,7 @@ function get_report_stats(rows: AnalysisRow[]): ReportStatistics {
             } else if (!row.incident && row.events.some((event) => event && event.event_type !== 'Informational')) {
                 legacyWarnings++;
             }
-            for (const event of row.events) {
+            for (const event of [...row.events, ...(row.additional_events ?? []).map(e => e.event)]) {
                 if (event !== null) {
                     if (event.event_type === 'Informational') {
                         num_informational_logs++;

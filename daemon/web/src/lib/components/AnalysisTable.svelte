@@ -17,6 +17,7 @@
         for (const row of report.rows) {
             if (row.type === AnalysisRowType.Analysis) {
                 row.events.forEach((event, idx) => { if (event) last.set(idx, row.packet_timestamp); });
+                for (const extra of row.additional_events ?? []) last.set(extra.analyzer_index, row.packet_timestamp);
             }
         }
         return last;
@@ -73,7 +74,7 @@
                     {#each report.rows as row}
                         {#if row.type === AnalysisRowType.Analysis}
                             {@const parsed_date = new Date(row.packet_timestamp)}
-                            {#each row.events as event, analyzerIndex}
+                            {#each [...row.events.map((event, analyzer_index) => ({event, analyzer_index})), ...(row.additional_events ?? [])] as {event, analyzer_index: analyzerIndex}}
                                 {#if event !== null}
                                     {@const analyzer = analyzers[analyzerIndex]}
                                     {@const event_type_class = {

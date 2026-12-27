@@ -77,6 +77,7 @@ pub struct DiagTask {
     bytes_since_space_check: usize,
     low_space_warned: bool,
     latest_packet_timestamp: Option<i64>,
+    cell_tracker: Arc<RwLock<crate::cell_info::CellTracker>>,
 }
 
 enum DiagState {
@@ -129,6 +130,7 @@ impl DiagTask {
         capture_profile: CaptureProfile,
         gps_mode: GpsMode,
         gps_fixed_coords: Option<(f64, f64)>,
+        cell_tracker: Arc<RwLock<crate::cell_info::CellTracker>>,
     ) -> Self {
         Self {
             ui_update_sender,
@@ -149,6 +151,7 @@ impl DiagTask {
             bytes_since_space_check: 0,
             low_space_warned: false,
             latest_packet_timestamp: None,
+            cell_tracker,
         }
     }
 
@@ -321,6 +324,7 @@ impl DiagTask {
     }
 
     async fn stop_current_recording(&mut self, qmdl_store: &mut RecordingStore) {
+        self.cell_tracker.write().await.reset();
         let mut state = DiagState::Stopped;
         std::mem::swap(&mut self.state, &mut state);
         if let DiagState::Recording {
@@ -330,7 +334,12 @@ impl DiagTask {
         } = state
         {
             match (qmdl_writer.close().await, analysis_writer.close().await) {
-                (Ok(size), Ok(())) => {
+                (Ok(size), Ok(severity)) => {
+                    if severity > EventType::Informational {
+                        if let Err(err) = qmdl_store.mark_current_entry_flagged().await {
+                            warn!("Unable to flag final observation: {err}");
+                        }
+                    }
                     if let Err(err) = qmdl_store.update_current_entry_qmdl_size(size).await {
                         error!("failed to update QMDL entry size while closing it: {err:?}");
                     }
@@ -444,17 +453,20 @@ impl DiagTask {
                 debug!("done!");
             }
 
-            // Extract the latest packet timestamp from this container
-            if let Some(ts) = container
-                .messages()
-                .into_iter()
-                .filter_map(|r| match r {
-                    Ok(Message::Log { timestamp, .. }) => Some(timestamp.to_datetime().timestamp()),
-                    _ => None,
-                })
-                .max()
+            // Reuse the existing packet timestamp pass for live cell observations.
             {
-                self.latest_packet_timestamp = Some(ts);
+                let mut tracker = self.cell_tracker.write().await;
+                let mut max_ts = None;
+                for message in container.messages().into_iter().flatten() {
+                    tracker.observe(&message);
+                    if let Message::Log { timestamp, .. } = message {
+                        let ts = timestamp.to_datetime().timestamp();
+                        max_ts = Some(max_ts.map_or(ts, |current: i64| current.max(ts)));
+                    }
+                }
+                if let Some(ts) = max_ts {
+                    self.latest_packet_timestamp = Some(ts);
+                }
             }
 
             let container_bytes: usize = container.messages.iter().map(|m| m.data.len()).sum();
@@ -544,6 +556,7 @@ pub fn run_diag_read_thread(
     gps_mode: GpsMode,
     gps_fixed_coords: Option<(f64, f64)>,
     capture_profile: CaptureProfile,
+    cell_tracker: Arc<RwLock<crate::cell_info::CellTracker>>,
 ) {
     task_tracker.spawn(async move {
         info!("Using configuration for device: {0:?}", device);
@@ -577,6 +590,7 @@ pub fn run_diag_read_thread(
             capture_profile,
             gps_mode,
             gps_fixed_coords,
+            cell_tracker,
         );
         qmdl_file_tx
             .send(DiagDeviceCtrlMessage::StartRecording { response_tx: None })

@@ -24,70 +24,80 @@ impl DiagnosticAnalyzer {
     }
 
     fn is_imsi_exposing_nas(&self, nas_msg: &NASMessage) -> bool {
-        match nas_msg {
-            NASMessage::EMMMessage(emm_msg) => match emm_msg {
-                EMMMessage::EMMIdentityRequest(_) => true, // Alert on all identity requests (IMSI, IMEI, IMEISV)
+        is_identity_exposing_nas(nas_msg)
+    }
+}
 
-                EMMMessage::EMMTrackingAreaUpdateReject(reject) => {
-                    matches!(
-                        reject.emm_cause.inner,
-                        TAURejectEMMCause::IllegalUE
-                            | TAURejectEMMCause::IllegalME
-                            | TAURejectEMMCause::EPSServicesNotAllowed
-                            | TAURejectEMMCause::EPSServicesAndNonEPSServicesNotAllowed
-                            | TAURejectEMMCause::TrackingAreaNotAllowed
-                            | TAURejectEMMCause::EPSServicesNotAllowedInThisPLMN
-                            | TAURejectEMMCause::RequestedServiceOptionNotAuthorizedInThisPLMN
-                    )
-                }
+/// Whether a downlink NAS message is one of the LTE identity-exposing messages
+/// of the Marlin catalog (Tucker et al., NDSS 2025): an Identity Request, a
+/// network-initiated Detach (other than IMSI detach), or an Attach, Tracking
+/// Area Update or Service Reject whose cause makes the UE drop its temporary
+/// identity and re-attach with its IMSI. Shared by the diagnostic analyzer and
+/// the identity-exposure ratio (T-OR-138).
+pub(crate) fn is_identity_exposing_nas(nas_msg: &NASMessage) -> bool {
+    match nas_msg {
+        NASMessage::EMMMessage(emm_msg) => match emm_msg {
+            EMMMessage::EMMIdentityRequest(_) => true, // Alert on all identity requests (IMSI, IMEI, IMEISV)
 
-                EMMMessage::EMMAttachReject(reject) => {
-                    matches!(
-                        reject.emm_cause.inner,
-                        AttachRejectEMMCause::IllegalUE
-                            | AttachRejectEMMCause::IllegalME
-                            | AttachRejectEMMCause::EPSServicesNotAllowed
-                            | AttachRejectEMMCause::EPSServicesAndNonEPSServicesNotAllowed
-                            | AttachRejectEMMCause::PLMNNotAllowed
-                            | AttachRejectEMMCause::TrackingAreaNotAllowed
-                            | AttachRejectEMMCause::RoamingNotAllowedInThisTrackingArea
-                            | AttachRejectEMMCause::EPSServicesNotAllowedInThisPLMN
-                            | AttachRejectEMMCause::NoSuitableCellsInTrackingArea
-                            | AttachRejectEMMCause::RequestedServiceOptionNotAuthorizedInThisPLMN
-                    )
-                }
+            EMMMessage::EMMTrackingAreaUpdateReject(reject) => {
+                matches!(
+                    reject.emm_cause.inner,
+                    TAURejectEMMCause::IllegalUE
+                        | TAURejectEMMCause::IllegalME
+                        | TAURejectEMMCause::EPSServicesNotAllowed
+                        | TAURejectEMMCause::EPSServicesAndNonEPSServicesNotAllowed
+                        | TAURejectEMMCause::TrackingAreaNotAllowed
+                        | TAURejectEMMCause::EPSServicesNotAllowedInThisPLMN
+                        | TAURejectEMMCause::RequestedServiceOptionNotAuthorizedInThisPLMN
+                )
+            }
 
-                EMMMessage::EMMDetachRequestMT(req) => {
-                    // Original implementation: !(nas_eps.emm.detach_type_dl == 3)
-                    req.eps_detach_type.inner.typ != EPSDetachTypeMTType::IMSIDetach
-                }
+            EMMMessage::EMMAttachReject(reject) => {
+                matches!(
+                    reject.emm_cause.inner,
+                    AttachRejectEMMCause::IllegalUE
+                        | AttachRejectEMMCause::IllegalME
+                        | AttachRejectEMMCause::EPSServicesNotAllowed
+                        | AttachRejectEMMCause::EPSServicesAndNonEPSServicesNotAllowed
+                        | AttachRejectEMMCause::PLMNNotAllowed
+                        | AttachRejectEMMCause::TrackingAreaNotAllowed
+                        | AttachRejectEMMCause::RoamingNotAllowedInThisTrackingArea
+                        | AttachRejectEMMCause::EPSServicesNotAllowedInThisPLMN
+                        | AttachRejectEMMCause::NoSuitableCellsInTrackingArea
+                        | AttachRejectEMMCause::RequestedServiceOptionNotAuthorizedInThisPLMN
+                )
+            }
 
-                EMMMessage::EMMAttachRequest(_) => {
-                    // just because eps_attach_type is IMSI doesn't mean that the phoen transmitted its IMSI
-                    // It often sends the GUTI instead. We could check the req.epsid structure but it appears to actually
-                    // not be parsed. So for now we are just ignoreing this message
-                    // req.eps_attach_type.inner == EPSAttachTypeV::CombinedEPSIMSIAttach
+            EMMMessage::EMMDetachRequestMT(req) => {
+                // Original implementation: !(nas_eps.emm.detach_type_dl == 3)
+                req.eps_detach_type.inner.typ != EPSDetachTypeMTType::IMSIDetach
+            }
 
-                    false
-                }
+            EMMMessage::EMMAttachRequest(_) => {
+                // just because eps_attach_type is IMSI doesn't mean that the phoen transmitted its IMSI
+                // It often sends the GUTI instead. We could check the req.epsid structure but it appears to actually
+                // not be parsed. So for now we are just ignoreing this message
+                // req.eps_attach_type.inner == EPSAttachTypeV::CombinedEPSIMSIAttach
 
-                EMMMessage::EMMServiceReject(reject) => {
-                    matches!(
-                        reject.emm_cause.inner,
-                        ServiceRejectEMMCause::IllegalUE
-                            | ServiceRejectEMMCause::IllegalME
-                            | ServiceRejectEMMCause::EPSServicesNotAllowed
-                            | ServiceRejectEMMCause::UEIdentityCannotBeDerivedByTheNetwork
-                            | ServiceRejectEMMCause::TrackingAreaNotAllowed
-                            | ServiceRejectEMMCause::EPSServicesNotAllowedInThisPLMN
-                            | ServiceRejectEMMCause::RequestedServiceOptionNotAuthorizedInThisPLMN
-                    )
-                }
+                false
+            }
 
-                _ => false,
-            },
+            EMMMessage::EMMServiceReject(reject) => {
+                matches!(
+                    reject.emm_cause.inner,
+                    ServiceRejectEMMCause::IllegalUE
+                        | ServiceRejectEMMCause::IllegalME
+                        | ServiceRejectEMMCause::EPSServicesNotAllowed
+                        | ServiceRejectEMMCause::UEIdentityCannotBeDerivedByTheNetwork
+                        | ServiceRejectEMMCause::TrackingAreaNotAllowed
+                        | ServiceRejectEMMCause::EPSServicesNotAllowedInThisPLMN
+                        | ServiceRejectEMMCause::RequestedServiceOptionNotAuthorizedInThisPLMN
+                )
+            }
+
             _ => false,
-        }
+        },
+        _ => false,
     }
 }
 

@@ -139,8 +139,17 @@ pub mod neighbor_cells {
         }
     }
 
+    /// The most neighbour cells one report may list: 3GPP `maxCellMeas`
+    /// (TS 36.331), the per-frequency limit. The V5 header's count is a 26-bit
+    /// field read from device bytes; without this bound a garbled record makes
+    /// the parser reserve a `Vec` of up to 67 million cells (~2 GB) before
+    /// reading any of them, which panics ("capacity overflow") on a 32-bit
+    /// device. A larger count is a parse error instead.
+    pub const MAX_NEIGHBOR_CELLS: usize = 32;
+
     #[derive(Clone, Debug, DekuRead, DekuWrite, PartialEq)]
     pub struct Measurements {
+        #[deku(assert = "header.get_n_cells() <= MAX_NEIGHBOR_CELLS")]
         pub header: MeasurementsHeader,
         #[deku(count = "header.get_n_cells()")]
         pub cells: Vec<MeasurementsCell>,
@@ -331,6 +340,91 @@ mod test {
             assert_eq!(parsed.get_meas_rsrp(), rsrp, "incorrect rsrp");
             assert_eq!(parsed.get_meas_rssi(), rssi, "incorrect rssi");
             assert_eq!(parsed.get_meas_rsrq(), rsrq, "incorrect rsrq");
+        }
+    }
+
+    #[test]
+    fn a_huge_neighbor_count_is_an_error_not_an_allocation() {
+        // V5 header with every count bit set (26 bits: 67,108,863 cells) and
+        // no cell records: rejected by the MAX_NEIGHBOR_CELLS assert before
+        // any Vec is reserved.
+        // It must be the cap's assertion that stops it: on a 64-bit host the
+        // reservation itself would succeed lazily and the read would then fail
+        // for lack of input, which would hide the 32-bit capacity-overflow panic.
+        let (_, mut reader) = unhexlify("05010000160d0000ffffffff");
+        let err = neighbor_cells::Measurements::from_reader_with_ctx(&mut reader, ()).unwrap_err();
+        assert!(matches!(err, DekuError::Assertion(_)), "{err:?}");
+        // Also through the LogBody dispatch the daemon uses.
+        let (_, mut reader) = unhexlify("05010000160d0000ffffffff");
+        assert!(
+            LogBody::from_reader_with_ctx(&mut reader, (LOG_LTE_ML1_NEIGHBOR_MEAS as u16, 0))
+                .is_err()
+        );
+        // The cap covers every report seen on the unit (1-5 cells).
+        const { assert!(neighbor_cells::MAX_NEIGHBOR_CELLS >= 5) };
+    }
+
+    #[test]
+    fn the_neighbor_cell_cap_is_exact() {
+        // A V5 header whose last word is q_rxlevmin (low 6 bits, 8 here) and
+        // n_cells (high 26 bits), followed by n copies of one valid 32-byte cell.
+        let cell = "6cea413bb4433b00b4f3cc33cf3c130200000000ffefc00fffefc00f45081600";
+        let record = |n: u32| {
+            let word = (n << 6) | 8;
+            let mut hex = String::from("05010000160d0000");
+            for b in word.to_le_bytes() {
+                hex.push_str(&format!("{b:02x}"));
+            }
+            hex.push_str(&cell.repeat(n as usize));
+            hex
+        };
+        // Literal, not the constant, so a changed cap fails here: maxCellMeas.
+        let max = 32;
+        let (_, mut r) = unhexlify(&record(max + 1));
+        let err = neighbor_cells::Measurements::from_reader_with_ctx(&mut r, ()).unwrap_err();
+        assert!(matches!(err, DekuError::Assertion(_)), "{err:?}");
+        let (_, mut r) = unhexlify(&record(max));
+        let ok =
+            neighbor_cells::Measurements::from_reader_with_ctx(&mut r, ()).expect("MAX parses");
+        assert_eq!(ok.cells.len(), max as usize);
+    }
+
+    #[test]
+    fn truncated_and_garbage_ml1_records_are_errors_not_panics() {
+        let serving =
+            "05010000160d0000d40e00004bb444005444450039e514133149070048adfe019f310100a23f0000";
+        let neighbor = "05010000160d0000480000006cea413bb4433b00b4f3cc33cf3c130200000000ffefc00fffefc00f45081600";
+        for full in [serving, neighbor] {
+            // Every truncation (whole bytes) of a valid record.
+            for cut in (0..full.len()).step_by(2) {
+                for code in [
+                    LOG_LTE_ML1_SERVING_CELL_MEAS_AND_EVAL_C,
+                    LOG_LTE_ML1_NEIGHBOR_MEAS,
+                ] {
+                    let (_, mut r) = unhexlify(&full[..cut]);
+                    // Must return (Ok or Err), never panic.
+                    let _ = LogBody::from_reader_with_ctx(&mut r, (code as u16, 0));
+                }
+            }
+        }
+        // Unknown header versions and pure garbage fail cleanly.
+        for junk in [
+            "",
+            "00",
+            "ff",
+            "06010000",
+            "ffffffffffffffffffffffffffffffff",
+        ] {
+            for code in [
+                LOG_LTE_ML1_SERVING_CELL_MEAS_AND_EVAL_C,
+                LOG_LTE_ML1_NEIGHBOR_MEAS,
+            ] {
+                let (_, mut r) = unhexlify(junk);
+                assert!(
+                    LogBody::from_reader_with_ctx(&mut r, (code as u16, 0)).is_err(),
+                    "{junk:?} under {code:#x}"
+                );
+            }
         }
     }
 

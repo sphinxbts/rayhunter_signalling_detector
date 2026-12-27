@@ -1,5 +1,7 @@
 pub mod analysis;
+pub mod auth;
 pub mod battery;
+pub mod cell_info;
 pub mod config;
 pub mod crypto_provider;
 pub mod diag;
@@ -24,7 +26,7 @@ use utoipa::OpenApi;
 #[derive(OpenApi)]
 #[openapi(
     info(
-        description = "OpenAPI documentation for Rayhunter daemon\n\n**Note:** API endpoints are subject to change as needs arise, though we will try to keep them as stable as possible and notify about breaking changes in the changelogs for new versions.\n\nNo endpoints require any authentication. To use the in-browser execution on this page, you may need to disable CORS temporarily for your browser.",
+        description = "OpenAPI documentation for Rayhunter daemon\n\n**Note:** API endpoints are subject to change as needs arise, though we will try to keep them as stable as possible and notify about breaking changes in the changelogs for new versions.\n\nHTTP Basic authentication is required on all routes when configured. To use the in-browser execution on this page, you may need to disable CORS temporarily for your browser.",
         license(
             name = "GNU General Public License v3.0",
             url = "https://github.com/EFForg/rayhunter/blob/main/LICENSE"
@@ -46,6 +48,7 @@ use utoipa::OpenApi;
         analysis::get_analysis_status,
         analysis::start_analysis,
         server::get_config,
+        server::get_cell_info,
         server::set_config,
         server::test_notification,
         server::get_time,

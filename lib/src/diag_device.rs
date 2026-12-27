@@ -89,7 +89,8 @@ pub const LOG_CODES_SIGNALLING_ONLY: [u32; 10] = [
     log_codes::LOG_LTE_NAS_EMM_OTA_OUT_MSG_LOG_C,
 ];
 
-const BUFFER_LEN: usize = 1024 * 1024 * 10;
+// The container parser bounds counts by the same size (`MAX_CONTAINER_BYTES`).
+const BUFFER_LEN: usize = crate::diag::MAX_CONTAINER_BYTES as usize;
 const MEMORY_DEVICE_MODE: u32 = 2;
 
 #[cfg(target_env = "musl")]

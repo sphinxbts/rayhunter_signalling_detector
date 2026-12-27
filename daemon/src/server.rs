@@ -37,6 +37,8 @@ use crate::qmdl_store::{FileKind, RecordingStore};
 use crate::update::UpdateStatus;
 
 pub struct ServerState {
+    pub config_write_lock: tokio::sync::Mutex<()>,
+    pub cell_tracker: Arc<RwLock<crate::cell_info::CellTracker>>,
     pub config_path: String,
     pub config: Config,
     pub qmdl_store_lock: Arc<RwLock<RecordingStore>>,
@@ -156,7 +158,9 @@ pub async fn get_config(
 ) -> Result<Json<Config>, (StatusCode, String)> {
     let mut config = state.config.clone();
     config.wifi_password = None;
-    config.webdav.password = None;
+    config.webdav = crate::config::WebdavConfig::default();
+    config.allow_raw_uploads = false; // Upload configuration is file-only.
+    config.api_auth.password = None;
     config.ntfy_auth = None;
     config.gotify_token = None;
     // A webhook URL can embed a credential (e.g. a Slack/Discord token in the
@@ -169,6 +173,26 @@ pub async fn get_config(
         .gotify_url
         .map(|u| crate::notifications::gotify_base_url(&u));
     Ok(Json(config))
+}
+
+/// Locally observed LTE measurements; no subscriber identity or location fix.
+#[cfg_attr(feature = "apidocs", utoipa::path(
+    get, path = "/api/cell-info", tag = "Measurements",
+    responses((status = 200, description = "Live LTE measurements", body = crate::cell_info::CellInfo))
+))]
+pub async fn get_cell_info(State(state): State<Arc<ServerState>>) -> impl IntoResponse {
+    let recording = !state.config.debug_mode
+        && state
+            .qmdl_store_lock
+            .read()
+            .await
+            .get_current_entry()
+            .is_some();
+    let snapshot = state.cell_tracker.read().await.snapshot(
+        recording,
+        state.config.capture_profile != crate::config::CaptureProfile::Signalling,
+    );
+    ([(header::CACHE_CONTROL, "no-store")], Json(snapshot))
 }
 
 /// Static running profile coverage, not device-verified delivery.
@@ -249,13 +273,71 @@ fn resolve_gotify(
     (incoming_url, token)
 }
 
+// Merge only supplied values, including nested analyzer switches. Preserve
+// redacted credentials only through the endpoint-bound secret resolvers.
+fn merge_json(base: &mut serde_json::Value, update: serde_json::Value) {
+    if let (Some(target), serde_json::Value::Object(fields)) = (base.as_object_mut(), &update) {
+        for (key, value) in fields {
+            if let Some(current) = target.get_mut(key) {
+                merge_json(current, value.clone());
+            }
+        }
+    } else {
+        *base = update;
+    }
+}
+
+fn merged_config(
+    running: &Config,
+    mut body: serde_json::Value,
+) -> Result<Config, (StatusCode, String)> {
+    let Some(object) = body.as_object_mut() else {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Config must be an object".into(),
+        ));
+    };
+    // These govern authentication or raw data leaving the device. File-only.
+    for key in [
+        "api_auth",
+        "webdav",
+        "allow_raw_uploads",
+        "qmdl_store_path",
+        "device",
+        "debug_mode",
+        "bind_address",
+        "port",
+    ] {
+        object.remove(key);
+    }
+    let mut base = running.clone();
+    base.ntfy_auth = None;
+    base.gotify_token = None;
+    base.webhook_url = None;
+    base.wifi_password = None;
+    let mut merged = serde_json::to_value(base).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Cannot serialize running config".into(),
+        )
+    })?;
+    merge_json(&mut merged, body);
+    // Do not include serde's input values in errors; those could contain secrets.
+    serde_json::from_value(merged).map_err(|_| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Invalid configuration value".into(),
+        )
+    })
+}
+
 #[cfg_attr(feature = "apidocs", utoipa::path(
     post,
     path = "/api/config",
     tag = "Configuration",
     request_body(
         content = Option<[Config]>,
-        description = "Any or all configuration elements from the valid config schema to be altered may be passed. Invalid keys will be discarded. Invalid values or value types will return an error."
+        description = "Merge supplied configuration values into the running settings. Authentication, bind/device/storage paths and raw upload settings are configuration-file-only."
     ),
     responses(
         (status = StatusCode::ACCEPTED, description = "Success"),
@@ -267,18 +349,20 @@ fn resolve_gotify(
 ))]
 pub async fn set_config(
     State(state): State<Arc<ServerState>>,
-    Json(mut config): Json<Config>,
+    Json(body): Json<serde_json::Value>,
 ) -> Result<(StatusCode, String), (StatusCode, String)> {
+    let _guard = state.config_write_lock.lock().await;
+    if state.daemon_restart_token.is_cancelled() {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Configuration restart pending".into(),
+        ));
+    }
+    let mut config = merged_config(&state.config, body)?;
     if config.gps_mode != GpsMode::Fixed {
         config.gps_fixed_latitude = None;
         config.gps_fixed_longitude = None;
     }
-    config.webdav.password = resolve_endpoint_secret(
-        config.webdav.password.take(),
-        Some(&config.webdav.url),
-        state.config.webdav.password.as_deref(),
-        Some(&state.config.webdav.url),
-    );
     config.ntfy_auth = resolve_endpoint_secret(
         config.ntfy_auth.clone(),
         config.ntfy_url.as_deref(),
@@ -301,6 +385,15 @@ pub async fn set_config(
         config.webhook_url.clone(),
         state.config.webhook_url.as_deref(),
     );
+    // api_auth is config-file-only (like [webdav]): never settable through the
+    // config API. This is a security boundary, not a convenience limit -- the
+    // config API is unauthenticated when auth is OFF, so letting a request set
+    // api_auth would let an unauthenticated LAN client turn auth ON with an
+    // attacker-chosen password and lock out the owner (and a body that omits the
+    // section could clobber the username). Enable/rotate/clear it out-of-band by
+    // editing config.toml over the shell and restarting the daemon. Always keep
+    // the stored credential regardless of what the body carried.
+    config.api_auth = state.config.api_auth.clone();
     let mut config_to_write = config.clone();
     config_to_write.wifi_ssid = None;
     config_to_write.wifi_password = None;
@@ -854,6 +947,8 @@ mod tests {
         };
 
         Arc::new(ServerState {
+            config_write_lock: tokio::sync::Mutex::new(()),
+            cell_tracker: Arc::new(RwLock::new(crate::cell_info::CellTracker::default())),
             config_path: "/tmp/test_config.toml".to_string(),
             config,
             qmdl_store_lock: store_lock,
@@ -892,6 +987,10 @@ mod tests {
             ntfy_auth: Some("Bearer tk_secret".to_string()),
             webhook_url: Some("https://hooks.example/T/B/secret".to_string()),
             gotify_token: Some("A-app-token".to_string()),
+            api_auth: crate::config::ApiAuthConfig {
+                username: "admin".to_string(),
+                password: Some("super-secret".to_string()),
+            },
             ..Config::default()
         };
         let state = create_test_server_state_with_config(store_lock, config);
@@ -909,6 +1008,161 @@ mod tests {
             returned.gotify_token, None,
             "gotify_token must be redacted from GET /api/config"
         );
+        assert_eq!(
+            returned.api_auth.password, None,
+            "api_auth.password must be redacted from GET /api/config"
+        );
+        assert_eq!(
+            returned.api_auth.username, "admin",
+            "api_auth.username is not a secret and must be returned"
+        );
+    }
+
+    #[tokio::test]
+    async fn set_config_ignores_api_auth_from_the_request_body() {
+        // Security: api_auth is config-file-only. The config API is
+        // unauthenticated when auth is OFF, so a request body MUST NOT be able
+        // to turn auth on (or change the credential) -- otherwise an
+        // unauthenticated LAN client could set a password and lock out the
+        // owner. Here the stored config has auth OFF; a POST that tries to
+        // enable it must be ignored, and the persisted config must stay OFF.
+        let (_temp_dir, store_lock) = create_test_qmdl_store().await;
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let config_path = tmp.path().to_string_lossy().into_owned();
+
+        let state = create_test_server_state(store_lock);
+        // Point the state at our own temp config_path (the shared builder path
+        // would race other tests).
+        let state = Arc::new(ServerState {
+            config_write_lock: tokio::sync::Mutex::new(()),
+            cell_tracker: Arc::new(RwLock::new(crate::cell_info::CellTracker::default())),
+            config_path: config_path.clone(),
+            config: state.config.clone(),
+            qmdl_store_lock: state.qmdl_store_lock.clone(),
+            diag_device_ctrl_sender: state.diag_device_ctrl_sender.clone(),
+            analysis_status_lock: state.analysis_status_lock.clone(),
+            analysis_sender: state.analysis_sender.clone(),
+            daemon_restart_token: state.daemon_restart_token.clone(),
+            ui_update_sender: state.ui_update_sender.clone(),
+            wifi_status: state.wifi_status.clone(),
+            wifi_scan_lock: tokio::sync::Mutex::new(()),
+            gps_state: state.gps_state.clone(),
+            update_status_lock: state.update_status_lock.clone(),
+        });
+
+        let malicious = Config {
+            api_auth: crate::config::ApiAuthConfig {
+                username: "attacker".to_string(),
+                password: Some("attacker-password".to_string()),
+            },
+            ..Config::default()
+        };
+        let (status, _body) =
+            set_config(State(state), Json(serde_json::to_value(malicious).unwrap()))
+                .await
+                .unwrap();
+        assert_eq!(status, StatusCode::ACCEPTED);
+
+        // The persisted config must NOT have auth enabled.
+        let written = std::fs::read_to_string(&config_path).unwrap();
+        let parsed: Config = toml::from_str(&written).unwrap();
+        assert!(
+            !parsed.api_auth.is_enabled(),
+            "an unauthenticated config write must not enable api_auth"
+        );
+        assert_ne!(
+            parsed.api_auth.username, "attacker",
+            "api_auth.username must not be settable via the config API"
+        );
+    }
+
+    #[tokio::test]
+    async fn set_config_preserves_api_auth_when_enabled() {
+        // With auth ENABLED (a stored password), an authenticated config write
+        // that omits api_auth must KEEP the stored credential -- config-file-only
+        // means the API neither sets nor clears it. This proves a normal config
+        // round-trip does not accidentally disable auth.
+        let (_temp_dir, store_lock) = create_test_qmdl_store().await;
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let config_path = tmp.path().to_string_lossy().into_owned();
+
+        let base = create_test_server_state(store_lock);
+        let state = Arc::new(ServerState {
+            config_write_lock: tokio::sync::Mutex::new(()),
+            cell_tracker: Arc::new(RwLock::new(crate::cell_info::CellTracker::default())),
+            config_path: config_path.clone(),
+            config: Config {
+                api_auth: crate::config::ApiAuthConfig {
+                    username: "operator".to_string(),
+                    password: Some("stored-pw".to_string()),
+                },
+                ..Config::default()
+            },
+            qmdl_store_lock: base.qmdl_store_lock.clone(),
+            diag_device_ctrl_sender: base.diag_device_ctrl_sender.clone(),
+            analysis_status_lock: base.analysis_status_lock.clone(),
+            analysis_sender: base.analysis_sender.clone(),
+            daemon_restart_token: base.daemon_restart_token.clone(),
+            ui_update_sender: base.ui_update_sender.clone(),
+            wifi_status: base.wifi_status.clone(),
+            wifi_scan_lock: tokio::sync::Mutex::new(()),
+            gps_state: base.gps_state.clone(),
+            update_status_lock: base.update_status_lock.clone(),
+        });
+
+        // A normal config write that omits api_auth (default-constructed).
+        let (status, _) = set_config(State(state), Json(serde_json::json!({})))
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::ACCEPTED);
+
+        let parsed: Config =
+            toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+        assert!(
+            parsed.api_auth.is_enabled(),
+            "an authenticated config write must not disable auth"
+        );
+        assert_eq!(parsed.api_auth.username, "operator");
+        assert_eq!(parsed.api_auth.password.as_deref(), Some("stored-pw"));
+    }
+
+    #[test]
+    fn partial_config_merges_nested_settings_and_pins_sensitive_fields() {
+        let mut old = Config::default();
+        old.analyzers.silent_sms = true;
+        old.max_recording_store_size_mb = 17;
+        old.webdav.url = "https://example.invalid/private".into();
+        old.webdav.password = Some("stored".into());
+        old.api_auth.password = Some("secret".into());
+        old.ntfy_url = Some("https://example.invalid/old".into());
+        old.ntfy_auth = Some("Bearer private".into());
+        let new = merged_config(
+            &old,
+            serde_json::json!({
+                "analyzers": {"lpp_location_request": true},
+                "webdav": {"url": "https://example.invalid/changed"},
+                "api_auth": {"password": "wrong"},
+                "allow_raw_uploads": true,
+                "ntfy_url": "https://example.invalid/new",
+                "bind_address": "0.0.0.0"
+            }),
+        )
+        .unwrap();
+        assert!(new.analyzers.silent_sms && new.analyzers.lpp_location_request);
+        assert_eq!(new.max_recording_store_size_mb, 17);
+        assert_eq!(new.webdav.url, old.webdav.url);
+        assert_eq!(new.webdav.password, old.webdav.password);
+        assert_eq!(new.api_auth.password, old.api_auth.password);
+        assert!(!new.allow_raw_uploads);
+        assert!(new.ntfy_auth.is_none());
+        assert!(
+            merged_config(
+                &old,
+                serde_json::json!({"analyzers": {"silent_sms": "yes"}})
+            )
+            .is_err()
+        );
+        assert!(merged_config(&old, serde_json::json!([])).is_err());
     }
 
     #[tokio::test]

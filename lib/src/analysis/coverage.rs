@@ -50,6 +50,38 @@ pub fn analyzer_coverage(
     lte!(rat_downgrade, "LTE RRC");
     lte!(imsi_paging, "LTE RRC PCCH");
     lte!(rrc_null_integrity, "LTE RRC security mode");
+    lte!(
+        pre_security_ue_info,
+        "LTE RRC setup and security mode command; requires complete connection context"
+    );
+    lte!(
+        identity_exposure_ratio,
+        "LTE RRC connection boundaries and NAS identity-exposing messages; active SIM calibration pending"
+    );
+    add(
+        "propagation_fingerprint",
+        config.propagation_fingerprint,
+        if signalling_only || pcap_only {
+            "unavailable"
+        } else {
+            "unverified"
+        },
+        "ML1 serving PCI/EARFCN/RSRP; requires full profile and observed modem measurement delivery",
+    );
+    add(
+        "rach_timing_advance",
+        config.rach_timing_advance,
+        if signalling_only || pcap_only {
+            "unavailable"
+        } else {
+            "unverified"
+        },
+        "ML1 serving signal and MAC 0xb062 random-access response; device coverage unverified",
+    );
+    lte!(
+        catcher_score,
+        "Combined independent FBS evidence families; experimental and not calibrated"
+    );
     add(
         "cell_consistency",
         config.cell_consistency,
@@ -101,7 +133,7 @@ mod tests {
         let config = AnalyzerConfig::default();
         for (signalling, pcap) in [(true, false), (false, true)] {
             let rows = analyzer_coverage(&config, signalling, pcap);
-            assert_eq!(rows.len(), 22);
+            assert_eq!(rows.len(), 27);
             assert_eq!(
                 rows.iter()
                     .find(|r| r.key == "cell_consistency")

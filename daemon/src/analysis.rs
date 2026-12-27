@@ -95,9 +95,13 @@ impl AnalysisWriter {
     }
 
     // Flushes any pending I/O to disk before dropping the writer
-    pub async fn close(mut self) -> Result<(), std::io::Error> {
+    pub async fn close(mut self) -> Result<EventType, std::io::Error> {
+        let row = self.harness.finish();
+        if !row.is_empty() {
+            self.write(&row).await?;
+        }
         self.writer.flush().await?;
-        Ok(())
+        Ok(row.get_max_event_type())
     }
 }
 

@@ -1,5 +1,7 @@
 mod analysis;
+mod auth;
 mod battery;
+mod cell_info;
 mod config;
 mod crypto_provider;
 mod diag;
@@ -80,6 +82,7 @@ fn get_router() -> AppRouter {
             "/api/analyzer-coverage",
             get(crate::server::get_analyzer_coverage),
         )
+        .route("/api/cell-info", get(crate::server::get_cell_info))
         .route("/api/config", get(get_config))
         .route("/api/config", post(set_config))
         .route("/api/test-notification", post(test_notification))
@@ -104,16 +107,23 @@ async fn run_server(
 ) -> JoinHandle<()> {
     info!("spinning up server");
     let ip: std::net::IpAddr = state.config.bind_address.parse().unwrap_or_else(|_| {
-        warn!(
-            "invalid bind_address {:?}, falling back to 0.0.0.0",
-            state.config.bind_address
-        );
-        std::net::IpAddr::from([0, 0, 0, 0])
+        warn!("Invalid HTTP bind address; restricting to loopback");
+        std::net::IpAddr::from([127, 0, 0, 1])
     });
     let addr = SocketAddr::new(ip, state.config.port);
     info!("binding HTTP server to {addr}");
     let listener = TcpListener::bind(&addr).await.unwrap();
-    let app = get_router().with_state(state);
+    if state.config.api_auth.is_enabled() {
+        info!("API/web UI authentication enabled (HTTP Basic Auth)");
+    } else {
+        warn!("API/web UI has no authentication; configure [api_auth] on a trusted local device");
+    }
+    let app = get_router()
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_auth,
+        ))
+        .with_state(state);
 
     task_tracker.spawn(async move {
         info!("The orca is hunting for stingrays...");
@@ -248,6 +258,7 @@ async fn run_with_config(
     );
     let update_status_lock = Arc::new(RwLock::new(UpdateStatus::default()));
 
+    let cell_tracker = Arc::new(RwLock::new(cell_info::CellTracker::default()));
     if !config.debug_mode {
         info!("Starting Diag Thread");
         let gps_fixed_coords = match (config.gps_fixed_latitude, config.gps_fixed_longitude) {
@@ -272,6 +283,7 @@ async fn run_with_config(
             config.gps_mode,
             gps_fixed_coords,
             config.capture_profile,
+            cell_tracker.clone(),
         );
         info!("Starting UI");
 
@@ -377,6 +389,8 @@ async fn run_with_config(
     };
 
     let state = Arc::new(ServerState {
+        config_write_lock: tokio::sync::Mutex::new(()),
+        cell_tracker,
         config_path: args.config_path.clone(),
         config,
         qmdl_store_lock: qmdl_store_lock.clone(),

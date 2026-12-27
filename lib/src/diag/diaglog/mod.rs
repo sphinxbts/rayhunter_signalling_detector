@@ -69,6 +69,11 @@ pub enum LogBody {
     #[deku(id = "0x713a")]
     UmtsNasOtaMessage {
         is_uplink: u8,
+        // A device-supplied u32: the message cannot be longer than this log's
+        // body less `is_uplink` and `length` (5 bytes), and deku reserves
+        // `count` before reading, so a garbled length would otherwise ask for
+        // up to 4 GiB ("capacity overflow" on 32-bit).
+        #[deku(assert = "*length <= u32::from(hdr_len.saturating_sub(5))")]
         length: u32,
         #[deku(count = "length")]
         msg: Vec<u8>,

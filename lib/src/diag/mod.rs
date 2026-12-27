@@ -79,11 +79,72 @@ pub const CRC_CCITT_ALG: Algorithm<u16> = Algorithm {
 };
 
 pub const CRC_CCITT: Crc<u16> = Crc::<u16>::new(&CRC_CCITT_ALG);
+/// The largest DIAG container read in one go: the device read buffer
+/// (`diag_device`). Container counts and lengths are device-supplied `u32`s,
+/// and deku reserves a `Vec` of the declared count before reading; bounding
+/// them by what a container can actually hold turns a garbled header into a
+/// parse error instead of a multi-GiB reservation ("capacity overflow" panic
+/// on 32-bit).
+pub const MAX_CONTAINER_BYTES: u32 = 10 * 1024 * 1024;
+
+/// The most entries one container may declare. deku reserves the entry `Vec`
+/// (`size_of::<HdlcEncapsulatedMessage>()` per entry: 16 bytes on the 32-bit
+/// device, 32 on a 64-bit host) before reading any entry, so the count is
+/// bounded by element size, keeping that reservation within
+/// `MAX_CONTAINER_BYTES` on every platform. The same limit everywhere, so a
+/// container parses or fails alike on the device and on a host.
+pub const MAX_CONTAINER_MESSAGES: u32 = MAX_CONTAINER_BYTES / 32;
+const _: () = assert!(std::mem::size_of::<HdlcEncapsulatedMessage>() <= 32);
+
+/// Bytes left in the input under `reader`. Called only between whole-byte
+/// fields, so no bits are pending in the reader; the position is restored.
+fn remaining_bytes<R: deku::no_std_io::Read + deku::no_std_io::Seek>(
+    reader: &mut Reader<R>,
+) -> Result<u64, DekuError> {
+    use deku::no_std_io::SeekFrom;
+    let inner = reader.as_mut();
+    let io = |e: deku::no_std_io::Error| DekuError::Io(e.kind());
+    let pos = inner.stream_position().map_err(io)?;
+    let end = inner.seek(SeekFrom::End(0)).map_err(io)?;
+    inner.seek(SeekFrom::Start(pos)).map_err(io)?;
+    Ok(end.saturating_sub(pos))
+}
+
+/// Read `count` container entries, after checking the input can hold them
+/// (each takes at least its 4-byte length), so the reservation deku makes for
+/// them is bounded by the bytes actually received, not by the header alone.
+fn read_messages<R: deku::no_std_io::Read + deku::no_std_io::Seek>(
+    reader: &mut Reader<R>,
+    count: u32,
+) -> Result<Vec<HdlcEncapsulatedMessage>, DekuError> {
+    if u64::from(count) * 4 > remaining_bytes(reader)? {
+        return Err(DekuError::Assertion(
+            "container declares more entries than its bytes can hold".into(),
+        ));
+    }
+    Vec::from_reader_with_ctx(reader, deku::ctx::Limit::new_count(count as usize))
+}
+
+/// Read one entry's `len` bytes, after checking that many bytes remain, so a
+/// garbled length cannot reserve more than was received.
+fn read_entry<R: deku::no_std_io::Read + deku::no_std_io::Seek>(
+    reader: &mut Reader<R>,
+    len: u32,
+) -> Result<Vec<u8>, DekuError> {
+    if u64::from(len) > remaining_bytes(reader)? {
+        return Err(DekuError::Assertion(
+            "container entry is longer than the bytes left".into(),
+        ));
+    }
+    Vec::from_reader_with_ctx(reader, deku::ctx::Limit::new_count(len as usize))
+}
+
 #[derive(Debug, Clone, PartialEq, DekuRead, DekuWrite)]
 pub struct MessagesContainer {
     pub data_type: DataType,
+    #[deku(assert = "*num_messages <= MAX_CONTAINER_MESSAGES")]
     pub num_messages: u32,
-    #[deku(count = "num_messages")]
+    #[deku(reader = "read_messages(deku::reader, *num_messages)")]
     pub messages: Vec<HdlcEncapsulatedMessage>,
 }
 
@@ -101,8 +162,9 @@ impl MessagesContainer {
 
 #[derive(Debug, Clone, PartialEq, DekuRead, DekuWrite)]
 pub struct HdlcEncapsulatedMessage {
+    #[deku(assert = "*len <= MAX_CONTAINER_BYTES")]
     pub len: u32,
-    #[deku(count = "len")]
+    #[deku(reader = "read_entry(deku::reader, *len)")]
     pub data: Vec<u8>,
 }
 
@@ -202,4 +264,121 @@ pub fn build_log_mask_request(
         log_mask_bitsize,
         log_mask,
     })
+}
+
+#[cfg(test)]
+mod count_bound_tests {
+    use super::*;
+
+    fn le(v: u32) -> [u8; 4] {
+        v.to_le_bytes()
+    }
+
+    /// DataType::UserSpace (32), `count` entries, then `rest`.
+    fn container(count: u32, rest: &[u8]) -> Vec<u8> {
+        let mut b = le(32).to_vec();
+        b.extend(le(count));
+        b.extend(rest);
+        b
+    }
+
+    fn assertion(b: &[u8]) {
+        let err = MessagesContainer::from_bytes((b, 0)).unwrap_err();
+        assert!(matches!(err, DekuError::Assertion(_)), "{err:?}");
+    }
+
+    #[test]
+    fn a_container_count_beyond_the_buffer_is_an_assertion_error() {
+        assertion(&container(u32::MAX, &[]));
+    }
+
+    #[test]
+    fn the_container_count_cap_is_exact() {
+        // MAX + 1 is rejected by the cap even with the bytes for every entry.
+        let n = MAX_CONTAINER_MESSAGES;
+        assert_eq!(n, 327_680, "10 MiB / 32-byte entries");
+        assertion(&container(n + 1, &vec![0; (n as usize + 1) * 4]));
+        // MAX zero-length entries parse.
+        let (_, c) = MessagesContainer::from_bytes((&container(n, &vec![0; n as usize * 4]), 0))
+            .expect("MAX entries parse");
+        assert_eq!(c.messages.len(), n as usize);
+    }
+
+    #[test]
+    fn a_container_count_must_fit_the_bytes_received() {
+        // Three zero-length entries need 12 bytes: 11 is rejected before any
+        // reservation, 12 parses.
+        assertion(&container(3, &[0; 11]));
+        let (_, c) = MessagesContainer::from_bytes((&container(3, &[0; 12]), 0)).expect("parses");
+        assert_eq!(c.messages.len(), 3);
+    }
+
+    #[test]
+    fn a_twelve_byte_header_cannot_reserve_megabytes() {
+        // The old cap (MAX_CONTAINER_BYTES / 4 entries) and a 10 MiB first
+        // entry: ~50 MiB reserved on the device from 12 bytes. Now rejected.
+        assertion(&container(
+            MAX_CONTAINER_BYTES / 4,
+            &le(MAX_CONTAINER_BYTES),
+        ));
+        assertion(&container(1, &le(MAX_CONTAINER_BYTES)));
+    }
+
+    #[test]
+    fn an_entry_length_beyond_the_buffer_is_an_assertion_error() {
+        assertion(&container(1, &le(u32::MAX)));
+    }
+
+    #[test]
+    fn the_entry_length_cap_is_exact() {
+        let max = MAX_CONTAINER_BYTES as usize;
+        let mut rest = le(MAX_CONTAINER_BYTES + 1).to_vec();
+        rest.resize(4 + max + 1, 0xab);
+        assertion(&container(1, &rest));
+        let mut rest = le(MAX_CONTAINER_BYTES).to_vec();
+        rest.resize(4 + max, 0xab);
+        let (_, c) = MessagesContainer::from_bytes((&container(1, &rest), 0)).expect("MAX parses");
+        assert_eq!(c.messages[0].data.len(), max);
+    }
+
+    #[test]
+    fn an_entry_length_must_fit_the_bytes_left() {
+        let mut rest = le(3).to_vec();
+        rest.extend([1, 2]);
+        assertion(&container(1, &rest));
+        rest.push(3);
+        let (_, c) = MessagesContainer::from_bytes((&container(1, &rest), 0)).expect("parses");
+        assert_eq!(c.messages[0].data, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_container_within_the_bounds_still_parses() {
+        let mut b = le(32).to_vec();
+        b.extend(le(1));
+        b.extend(le(3));
+        b.extend([1, 2, 3]);
+        let (_, c) = MessagesContainer::from_bytes((&b, 0)).expect("parses");
+        assert_eq!(c.messages[0].data, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_umts_nas_length_beyond_its_log_body_is_an_assertion_error() {
+        // A 7-byte body: is_uplink (1) + length (4) leave 2 bytes of message.
+        let nas = |length: u32, msg: &[u8]| {
+            let mut b = vec![1u8];
+            b.extend(le(length));
+            b.extend(msg);
+            let mut cur = std::io::Cursor::new(b);
+            let mut r = Reader::new(&mut cur);
+            LogBody::from_reader_with_ctx(&mut r, (0x713a, 7))
+        };
+        for length in [u32::MAX, 3] {
+            // 3 = the body + 1, even with the bytes present.
+            let err = nas(length, &[0xaa, 0xbb, 0xcc]).unwrap_err();
+            assert!(matches!(err, DekuError::Assertion(_)), "{length}: {err:?}");
+        }
+        // Exactly the body's room parses.
+        let ok = nas(2, &[0xaa, 0xbb]).expect("parses");
+        assert!(matches!(ok, LogBody::UmtsNasOtaMessage { .. }));
+    }
 }

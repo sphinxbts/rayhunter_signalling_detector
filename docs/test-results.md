@@ -100,3 +100,19 @@ The prior web build is included in the newly cross-built daemon.
   cross compiler and remains unbuilt locally. No physical router accessed.
   Stock setup, port-trigger removal, post-reboot Telnet closure, WAN restriction,
   recording, recovery and rollback remain unverified.
+
+## Selective Orbic follow-on and live LTE cells
+
+Host test command (Rust 1.98.0, writable TMPDIR):
+`cargo test -p rayhunter -p rayhunter-check -p rayhunter-daemon --locked --offline`.
+Passed: 251 library, 1 supplementary library integration, 10 checker,
+98 daemon library and 99 daemon binary (overlapping modules), 2 HTTP smoke
+tests. This includes decoder bounds, live-cell freshness, keyed neighbour
+replacement, bounded storage, Basic Auth, config merge, additional events and
+new detector fixture tests. Web: `npm run check -w daemon/web` (0 errors,
+0 warnings), `npm run test -w daemon/web` (8 tests), `npm run build -w daemon/web`
+passed. The first combined test run used /tmp, which is unavailable in the
+execution sandbox; the successful run used an isolated writable TMPDIR. See
+[selective Orbic roadmap](ORBIC-ROADMAP.md). These are host and synthetic
+tests; active-SIM M7350 v8 validation, missing-SD storage calibration,
+Telnet closure, and a hardware soak are not established.

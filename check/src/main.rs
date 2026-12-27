@@ -133,8 +133,17 @@ impl Report {
             *self.skipped_reasons.entry(reason).or_insert(0) += 1;
             self.skipped += 1;
         }
-        for (i, maybe_event) in row.events.into_iter().enumerate() {
-            let Some(event) = maybe_event else { continue };
+        for (i, event) in row
+            .events
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.map(|event| (i, event)))
+            .chain(
+                row.additional_events
+                    .into_iter()
+                    .map(|e| (e.analyzer_index, e.event)),
+            )
+        {
             let Some(timestamp) = row.packet_timestamp else {
                 continue;
             };
@@ -265,6 +274,10 @@ async fn analyze_pcap(
         };
         report.process_row(row, &analyzer_names);
     }
+    let end = harness.finish();
+    if !end.is_empty() {
+        report.process_row(end, &analyzer_names);
+    }
     report.print_summary(show_skipped);
     if let Some(writer) = json_writer {
         writer
@@ -295,6 +308,10 @@ async fn analyze_qmdl(
         .expect("failed to get message")
     {
         report.process_row(harness.analyze_qmdl_message(maybe_message), &analyzer_names);
+    }
+    let end = harness.finish();
+    if !end.is_empty() {
+        report.process_row(end, &analyzer_names);
     }
     report.print_summary(show_skipped);
     if let Some(writer) = json_writer {
@@ -447,6 +464,7 @@ mod tests {
                     DateTime::parse_from_rfc3339("2025-01-01T00:00:00+00:00").unwrap(),
                 ),
                 skipped_message_reason: Some("parse error".to_string()),
+                additional_events: vec![],
                 incident: None,
                 events: vec![Some(Event {
                     event_type: EventType::Low,
@@ -470,6 +488,7 @@ mod tests {
             packet_timestamp: Some(DateTime::parse_from_rfc3339(ts).unwrap()),
             skipped_message_reason: None,
             incident: None,
+            additional_events: vec![],
             events: vec![Some(Event {
                 event_type: EventType::Medium,
                 message: msg.to_string(),

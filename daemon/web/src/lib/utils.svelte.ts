@@ -19,6 +19,11 @@ export interface AnalyzerConfig {
     rat_downgrade: boolean;
     imsi_paging: boolean;
     rrc_null_integrity: boolean;
+    pre_security_ue_info: boolean;
+    propagation_fingerprint: boolean;
+    identity_exposure_ratio: boolean;
+    rach_timing_advance: boolean;
+    catcher_score: boolean;
     cell_consistency: boolean;
     lpp_location_request: boolean;
     lpp_location_tracking: boolean;

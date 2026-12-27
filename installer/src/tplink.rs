@@ -194,10 +194,10 @@ async fn tplink_run_install(
                 // If we get here, it's likely the installer was never tested for this hardware
                 // version.
                 anyhow::bail!(
-                    "Unable to determine sdcard path. This is a bug. Please file an issue with your hardware version.\n\n\
-                    The installer has tried to find an empty folder to mount to on these paths: {try_paths:?}\n\
-                    ...but none of them exist.\n\n\
-                    At this point, you may 'telnet {admin_ip}' and poke around in the device to figure out what went wrong yourself."
+                    "No SD-card mount directory was found on {try_paths:?}.\n\
+                    If this M7350 has no microSD card, run the installer with the explicit --skip-sdcard option (limited internal storage).\n\
+                    If an SD card is installed, confirm firmware and mount support before retrying.\n\
+                    Do not continue with a persistent root Telnet service; complete the cleanup instructions above."
                 );
             }
         }

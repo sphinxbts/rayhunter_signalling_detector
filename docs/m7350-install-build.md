@@ -18,8 +18,13 @@ Do not upload the daemon to the TP-Link firmware-upgrade page.
 4. Open a terminal inside the extracted directory and run
    `chmod +x installer` followed by `./installer tplink`. Do not use
    `--reset-config` unless intentionally replacing existing settings.
-   The inherited `--skip-sdcard` option is for limited internal storage;
-   use a card for regular operation.
+   For the M7350 v8 with no microSD card, use the explicit original option:
+   `./installer tplink --skip-sdcard`. The installer chooses
+   `/cache/rayhunter-data` for the data directory. This is limited internal
+   flash, not a card; verify free space and set conservative recording/rotation
+   caps before long recordings. Do not reset an existing working configuration
+   just to change installers. If an earlier attempt opened Telnet, clean up
+   the root trigger and verify TCP/23 is closed before reconnecting clients.
 5. If prompted for the stock browser-assisted setup, follow the installer's
    local instructions. On v4+ the original setup creates a legacy root
    port trigger; the installer requires explicit consent.
@@ -51,8 +56,7 @@ reboot on non-v3 devices, and bounds the browser setup wait. It does not
 claim to delete the encrypted vendor configuration automatically. The
 port-trigger deletion, recovery, daemon restart, TCP/23 closure and WAN
 exposure need hardware verification. Failure or interruption can leave
-root access open. The Rayhunter management UI also needs independent
-access-control assessment. Do not treat this as a field-ready release.
+root access open. The Rayhunter management UI supports optional HTTP Basic authentication; enable it in the local configuration file, and verify the access boundary on-device. Basic Auth over plain HTTP is not encryption. Do not treat this as a field-ready release.
 
 ## Build
 

@@ -89,3 +89,8 @@
 **Completion rule** — Report software completion and hardware validation separately. The full detection objective remains open until both silent SMS and null paging have independent device-level evidence on the target configuration. If a required signal is absent, identify the missing field and affected transport in the handoff.
 
 **Per-milestone report** — Include completed task IDs, changed files, commit SHA, commands and results, evidence level, unresolved risks and next unblocked task.
+
+
+## Follow-on Orbic roadmap
+
+See [selective Orbic roadmap and live LTE cell UI](ORBIC-ROADMAP.md). T-OR-115 and T-OR-116 are explicitly deferred. This follow-on checklist is the source of truth for the next milestone.
