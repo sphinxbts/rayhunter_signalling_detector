@@ -4,10 +4,10 @@
 //! PCI/EARFCN are local radio references, not tower identities.
 use chrono::{DateTime, Utc};
 use rayhunter::analysis::information_element::{InformationElement, LteInformationElement};
-use rayhunter::analysis::security_observation::{NasSecurityEvent, nas_security_event};
 use rayhunter::analysis::measurement::{
     Ml1Measurement, rsrp_in_range, rsrq_in_range, rssi_in_range,
 };
+use rayhunter::analysis::security_observation::{NasSecurityEvent, nas_security_event};
 use rayhunter::diag::{Message, diaglog::LogBody};
 use rayhunter::telcom_parser::lte_rrc::{
     self as rrc, BCCH_DL_SCH_MessageType, BCCH_DL_SCH_MessageType_c1,
@@ -460,7 +460,9 @@ impl CellTracker {
                     rrc::DL_DCCH_MessageType_c1::SecurityModeCommand(command) => {
                         self.rrc_security = None;
                         if let rrc::SecurityModeCommandCriticalExtensions::C1(
-                            rrc::SecurityModeCommandCriticalExtensions_c1::SecurityModeCommand_r8(ies),
+                            rrc::SecurityModeCommandCriticalExtensions_c1::SecurityModeCommand_r8(
+                                ies,
+                            ),
                         ) = &command.critical_extensions
                         {
                             let algo = &ies.security_config_smc.security_algorithm_config;
