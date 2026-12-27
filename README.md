@@ -20,6 +20,12 @@ The hotspot cannot inspect the cellular signalling of a phone connected to it ov
 
 **[Public research and development roadmap](ROADMAP.md):** planned laboratory validation with Ettus USRP-based RAN equipment, controlled silent-SMS tests and simulated SS7/MAP location-query events, plus release and regression milestones.
 
+## Which signalling threats can Rayhunter flag?
+
+[![Eight examples of signalling checks. Enabled by default are suspicious identity requests, 2G downgrade indicators, null cipher requests and malformed cell broadcasts. Experimental checks for positioning requests, silent SMS, unusual paging and selected network rejections are off by default.](assets/branding/signalling-threats.webp)](assets/branding/signalling-threats.webp)
+
+These examples use the [default analyzer settings](lib/src/analysis/analyzer.rs). What you see depends on which messages the M7350 records and which checks you enable. For example, a positioning request can show that the network asked for a location. Whether it received a position fix remains unknown.
+
 ## What Rayhunter actually captures
 
 [![Capture scope diagram: the M7350's own modem provides diagnostic logs for LTE signalling, cell measurements, observed security negotiations and profile-dependent user IP traffic. Rayhunter records, decodes and displays that evidence; other phones' cellular signalling and SS7 core traffic are outside its scope.](assets/branding/capture-scope.svg)](assets/branding/capture-scope.svg)
