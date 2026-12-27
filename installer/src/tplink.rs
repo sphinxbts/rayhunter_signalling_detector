@@ -166,33 +166,35 @@ pub async fn start_telnet(admin_ip: &str) -> Result<bool, Error> {
 // The v8 firmware may not provide pidof, and a stale PID file may refer to
 // an unrelated process. Scan the kernel's executable links instead. A matching
 // process whose executable cannot be identified is inconclusive, not stopped.
-// Keep the command on one line for the telnet command protocol.
+// Keep the command on one line for the telnet command protocol. Embedded
+// BusyBox shells may have a 1024-byte input limit; leave room for framing.
+// Short local names and a shared unavailable marker keep the scan compact.
 const DAEMON_SCAN: &str = concat!(
-    "rh_scan() { ",
-    "test -d /proc/1 && test -r /proc/self/stat && command -v readlink >/dev/null 2>&1 && ",
-    "readlink /proc/$$/exe >/dev/null 2>&1 || { echo RH_SCAN_UNAVAILABLE; return; }; ",
-    "rh_active=0; ",
-    "for rh_dir in /proc/[0-9]*; do ",
-    "test -d \"$rh_dir\" || continue; ",
-    "rh_pid=${rh_dir##*/}; ",
-    "rh_exe=$(readlink \"$rh_dir/exe\" 2>/dev/null) || rh_exe=; ",
-    "case \"$rh_exe\" in ",
+    "rh_scan() { u=RH_SCAN_UNAVAILABLE; ",
+    "test -d /proc/1 && test -r /proc/self/stat && ",
+    "readlink /proc/$$/exe >/dev/null 2>&1 || { echo $u; return; }; ",
+    "a=0; ",
+    "for d in /proc/[0-9]*; do ",
+    "test -d \"$d\" || continue; ",
+    "p=${d##*/}; ",
+    "e=$(readlink \"$d/exe\" 2>/dev/null) || e=; ",
+    "case \"$e\" in ",
     "*/rayhunter-daemon|*/rayhunter-daemon' (deleted)') ",
-    "rh_active=1; echo RH_DAEMON_ACTIVE \"$rh_pid\"; ",
+    "a=1; echo RH_DAEMON_ACTIVE \"$p\"; ",
     "if [ \"$1\" = term ]; then ",
-    "if [ \"$(readlink \"$rh_dir/exe\" 2>/dev/null)\" = \"$rh_exe\" ]; then ",
-    "kill -TERM \"$rh_pid\" 2>/dev/null || echo RH_TERM_NOT_SENT \"$rh_pid\"; ",
+    "if [ \"$(readlink \"$d/exe\" 2>/dev/null)\" = \"$e\" ]; then ",
+    "kill -TERM \"$p\" 2>/dev/null || echo RH_TERM_NOT_SENT \"$p\"; ",
     "fi; fi;; ",
     "*) ",
-    "if IFS= read -r rh_stat 2>/dev/null < \"$rh_dir/stat\"; then ",
-    "case \"$rh_stat\" in ",
+    "if IFS= read -r s 2>/dev/null < \"$d/stat\"; then ",
+    "case \"$s\" in ",
     "*' (rayhunter-daemo) Z '*|*' (rayhunter-daemon) Z '*) ;; ",
     "*' (rayhunter-daemo) '*|*' (rayhunter-daemon) '*) ",
-    "echo RH_SCAN_UNAVAILABLE; return;; ",
+    "echo $u; return;; ",
     "esac; ",
-    "elif test -d \"$rh_dir\"; then echo RH_SCAN_UNAVAILABLE; return; fi;; ",
+    "elif test -d \"$d\"; then echo $u; return; fi;; ",
     "esac; done; ",
-    "if [ \"$rh_active\" = 0 ]; then echo RH_DAEMON_CLEAR; fi; }; "
+    "if [ \"$a\" = 0 ]; then echo RH_DAEMON_CLEAR; fi; }; "
 );
 
 fn daemon_is_clear(output: &str) -> Result<bool, Error> {
@@ -226,11 +228,16 @@ async fn stop_existing_daemon(addr: SocketAddr) -> Result<(), Error> {
     println!("Checking and stopping the previous Rayhunter daemon...");
     // Signal only an executable whose path is verified, never a PID taken
     // solely from /tmp/rayhunter.pid. Do not force kill an active recorder.
-    scan_existing_daemon(addr, true).await?;
+    scan_existing_daemon(addr, true)
+        .await
+        .context("Initial daemon scan/termination did not complete")?;
     let mut clear_checks = 0;
-    for _ in 0..10 {
+    for attempt in 1..=10 {
         sleep(Duration::from_secs(1)).await;
-        if scan_existing_daemon(addr, false).await? {
+        if scan_existing_daemon(addr, false)
+            .await
+            .with_context(|| format!("Daemon stop verification {attempt}/10 did not complete"))?
+        {
             clear_checks += 1;
             if clear_checks == 2 {
                 println!("Previous Rayhunter daemon is stopped.");
@@ -243,6 +250,20 @@ async fn stop_existing_daemon(addr: SocketAddr) -> Result<(), Error> {
     anyhow::bail!(
         "Rayhunter is still running or restarting after SIGTERM; refusing to replace its files"
     )
+}
+
+#[test]
+fn daemon_scan_fits_embedded_shell_input() {
+    // Keep the command body below 900 bytes, reserving generous space for
+    // the command protocol's start/end markers and line terminator.
+    for mode in ["term", "check"] {
+        let command = format!("{DAEMON_SCAN} rh_scan {mode}");
+        assert!(
+            command.len() <= 900,
+            "daemon scan body is {} bytes",
+            command.len()
+        );
+    }
 }
 
 #[test]
