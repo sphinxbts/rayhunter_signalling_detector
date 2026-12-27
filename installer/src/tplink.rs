@@ -163,6 +163,100 @@ pub async fn start_telnet(admin_ip: &str) -> Result<bool, Error> {
     Ok(false)
 }
 
+// The v8 firmware may not provide pidof, and a stale PID file may refer to
+// an unrelated process. Scan the kernel's executable links instead. A matching
+// process whose executable cannot be identified is inconclusive, not stopped.
+// Keep the command on one line for the telnet command protocol.
+const DAEMON_SCAN: &str = concat!(
+    "rh_scan() { ",
+    "test -d /proc/1 && test -r /proc/self/stat && command -v readlink >/dev/null 2>&1 && ",
+    "readlink /proc/$$/exe >/dev/null 2>&1 || { echo RH_SCAN_UNAVAILABLE; return; }; ",
+    "rh_active=0; ",
+    "for rh_dir in /proc/[0-9]*; do ",
+    "test -d \"$rh_dir\" || continue; ",
+    "rh_pid=${rh_dir##*/}; ",
+    "rh_exe=$(readlink \"$rh_dir/exe\" 2>/dev/null) || rh_exe=; ",
+    "case \"$rh_exe\" in ",
+    "*/rayhunter-daemon|*/rayhunter-daemon' (deleted)') ",
+    "rh_active=1; echo RH_DAEMON_ACTIVE \"$rh_pid\"; ",
+    "if [ \"$1\" = term ]; then ",
+    "if [ \"$(readlink \"$rh_dir/exe\" 2>/dev/null)\" = \"$rh_exe\" ]; then ",
+    "kill -TERM \"$rh_pid\" 2>/dev/null || echo RH_TERM_NOT_SENT \"$rh_pid\"; ",
+    "fi; fi;; ",
+    "*) ",
+    "if IFS= read -r rh_stat 2>/dev/null < \"$rh_dir/stat\"; then ",
+    "case \"$rh_stat\" in ",
+    "*' (rayhunter-daemo) Z '*|*' (rayhunter-daemon) Z '*) ;; ",
+    "*' (rayhunter-daemo) '*|*' (rayhunter-daemon) '*) ",
+    "echo RH_SCAN_UNAVAILABLE; return;; ",
+    "esac; ",
+    "elif test -d \"$rh_dir\"; then echo RH_SCAN_UNAVAILABLE; return; fi;; ",
+    "esac; done; ",
+    "if [ \"$rh_active\" = 0 ]; then echo RH_DAEMON_CLEAR; fi; }; "
+);
+
+fn daemon_is_clear(output: &str) -> Result<bool, Error> {
+    let mut active = false;
+    let mut clear = false;
+    for line in output.lines().map(str::trim) {
+        if line == "RH_SCAN_UNAVAILABLE" {
+            anyhow::bail!("Cannot reliably inspect running processes on this firmware");
+        } else if line.starts_with("RH_DAEMON_ACTIVE ") {
+            active = true;
+        } else if line == "RH_DAEMON_CLEAR" {
+            clear = true;
+        }
+    }
+    match (active, clear) {
+        (false, true) => Ok(true),
+        (true, false) => Ok(false),
+        _ => anyhow::bail!("Invalid or incomplete daemon process scan"),
+    }
+}
+
+async fn scan_existing_daemon(addr: SocketAddr, terminate: bool) -> Result<bool, Error> {
+    let mode = if terminate { "term" } else { "check" };
+    let command = format!("{DAEMON_SCAN} rh_scan {mode}");
+    let output =
+        telnet_send_command_with_output(addr, &command, true, Duration::from_secs(30)).await?;
+    daemon_is_clear(&output)
+}
+
+async fn stop_existing_daemon(addr: SocketAddr) -> Result<(), Error> {
+    println!("Checking and stopping the previous Rayhunter daemon...");
+    // Signal only an executable whose path is verified, never a PID taken
+    // solely from /tmp/rayhunter.pid. Do not force kill an active recorder.
+    scan_existing_daemon(addr, true).await?;
+    let mut clear_checks = 0;
+    for _ in 0..10 {
+        sleep(Duration::from_secs(1)).await;
+        if scan_existing_daemon(addr, false).await? {
+            clear_checks += 1;
+            if clear_checks == 2 {
+                println!("Previous Rayhunter daemon is stopped.");
+                return Ok(());
+            }
+        } else {
+            clear_checks = 0;
+        }
+    }
+    anyhow::bail!(
+        "Rayhunter is still running or restarting after SIGTERM; refusing to replace its files"
+    )
+}
+
+#[test]
+fn daemon_scan_requires_unambiguous_evidence() {
+    assert!(daemon_is_clear("RH_DAEMON_CLEAR\r\n").unwrap());
+    assert!(!daemon_is_clear("RH_DAEMON_ACTIVE 123\r\n").unwrap());
+    assert!(daemon_is_clear("RH_SCAN_UNAVAILABLE\nRH_DAEMON_CLEAR\n").is_err());
+    assert!(daemon_is_clear("RH_DAEMON_ACTIVE 123\nRH_DAEMON_CLEAR\n").is_err());
+    assert!(daemon_is_clear("command done, exit code 0\n").is_err());
+    assert!(!DAEMON_SCAN.contains('\n'));
+    assert!(!DAEMON_SCAN.contains("pidof"));
+    assert!(!DAEMON_SCAN.contains("kill -KILL"));
+}
+
 async fn tplink_run_install(
     skip_sdcard: bool,
     admin_ip: String,
@@ -236,11 +330,11 @@ async fn tplink_run_install(
     };
 
     if skip_sdcard {
-        // Stop any existing daemon even when the symlink already points to cache.
-        // No active recording may be moved or overwritten.
-        telnet_send_command(addr,
-            "if [ -x /etc/init.d/rayhunter_daemon ]; then /etc/init.d/rayhunter_daemon stop >/dev/null 2>&1 || true; fi; sleep 2; command -v pidof >/dev/null 2>&1 && ! pidof rayhunter-daemon >/dev/null 2>&1 && { test ! -f /tmp/rayhunter.pid || ! kill -0 $(cat /tmp/rayhunter.pid) 2>/dev/null; }",
-            "exit code 0", true).await.context("Could not stop the existing daemon; no files replaced")?;
+        // Stop and verify the old executable without requiring BusyBox pidof
+        // or trusting a possibly stale PID file.
+        stop_existing_daemon(addr)
+            .await
+            .context("Could not stop the existing daemon; no files replaced")?;
     }
     let mut conn = TelnetConnection::new(addr, true);
     setup_data_directory(&mut conn, &data_dir).await?;
