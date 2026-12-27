@@ -1,0 +1,98 @@
+name: Publish tested M7350 development release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-tested-m7350.yml'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: publish-m7350-v0.13.0-devel.1
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'sphinxbts/rayhunter_signalling_detector'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: '52127407120'
+      SOURCE_SHA: 'b1532ccb4141f053056ecd07200d1083f7eec51a'
+      ARTIFACT_ID: '17983976546'
+      ARTIFACT_NAME: rayhunter-signalling-detector-m7350-macos-intel
+      ARTIFACT_SHA256: 'a28657a64d52a3cc5d94f7764cbf84d152228579c643b0fb731f42294b2e8c30'
+      PACKAGE: rayhunter-signalling-detector-v0.13.0-m7350-macos-intel-devel.zip
+      TAG: 'v0.13.0-m7350-devel.1'
+    steps:
+      - name: Verify the original successful workflow and download its artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/m7350-release"
+          cd "$RUNNER_TEMP/m7350-release"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > run.json
+          jq -e --arg sha "$SOURCE_SHA" '.status == "completed" and .conclusion == "success" and .head_sha == $sha and .name == "M7350 Intel macOS package"' run.json >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" > artifact.json
+          jq -e --arg name "$ARTIFACT_NAME" --arg digest "sha256:$ARTIFACT_SHA256" --arg sha "$SOURCE_SHA" --argjson run "$RUN_ID" '.name == $name and .expired == false and .digest == $digest and .workflow_run.id == $run and .workflow_run.head_sha == $sha' artifact.json >/dev/null
+
+          curl --fail --silent --show-error --location --retry 2 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'Accept: application/vnd.github+json' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" \
+            --output artifact.zip
+          printf '%s  artifact.zip\n' "$ARTIFACT_SHA256" | sha256sum -c -
+
+          # Extract only the expected package and its original build checksum.
+          python3 - <<'PY'
+          import os, pathlib, shutil, zipfile
+          package = os.environ["PACKAGE"]
+          with zipfile.ZipFile("artifact.zip") as archive:
+              for name in (package, package + ".sha256"):
+                  members = [item for item in archive.infolist()
+                             if not item.is_dir() and pathlib.PurePosixPath(item.filename).name == name]
+                  if len(members) != 1:
+                      raise SystemExit(f"Expected exactly one {name} in the original artifact")
+                  with archive.open(members[0]) as src, open(name, "wb") as dst:
+                      shutil.copyfileobj(src, dst)
+          PY
+          read -r expected filename < "$PACKAGE.sha256"
+          [[ "$filename" == "$PACKAGE" && "$expected" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$expected" "$PACKAGE" | sha256sum -c -
+          unzip -tq "$PACKAGE"
+
+      - name: Create a prerelease at the tested source revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/m7350-release"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; refusing to overwrite its files."
+            exit 0
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" > tag.json 2>/dev/null; then
+            jq -e --arg sha "$SOURCE_SHA" '.object.type == "commit" and .object.sha == $sha' tag.json >/dev/null
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f "ref=refs/tags/$TAG" -f "sha=$SOURCE_SHA" > tag.json
+            jq -e --arg sha "$SOURCE_SHA" '.object.type == "commit" and .object.sha == $sha' tag.json >/dev/null
+          fi
+
+          cat > notes.md <<'NOTES'
+          ## TP-Link M7350 v8 — Intel macOS development package
+
+          This prerelease contains the original Intel macOS installer package from the [successful M7350 build](https://github.com/sphinxbts/rayhunter_signalling_detector/actions/runs/52127407120), built from commit [`b1532cc`](https://github.com/sphinxbts/rayhunter_signalling_detector/commit/b1532ccb4141f053056ecd07200d1083f7eec51a). It has not been rebuilt or modified.
+
+          The package contains an x86-64 macOS installer, the ARMv7 Rayhunter daemon, installation and recovery documentation, and checksums. Download the ZIP and its matching SHA-256 checksum file. This is a research and development build; the maintainer reports the latest binary working on the test hotspot, but the wider general CI workflow still has outstanding checks and hardware coverage remains limited.
+
+          Follow the [M7350 installation and recovery guide](https://github.com/sphinxbts/rayhunter_signalling_detector/blob/b1532ccb4141f053056ecd07200d1083f7eec51a/docs/m7350-install-build.md). Install only on your own isolated hotspot; follow the temporary root-access cleanup and preserve existing recordings. See the [source revision](https://github.com/sphinxbts/rayhunter_signalling_detector/tree/b1532ccb4141f053056ecd07200d1083f7eec51a) for corresponding source code and license.
+          NOTES
+          gh release create "$TAG" "$PACKAGE" "$PACKAGE.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "Rayhunter Signalling Detector v0.13.0 — M7350 Intel macOS development build" \
+            --notes-file notes.md
