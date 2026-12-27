@@ -4,16 +4,17 @@ use async_zip::ZipEntryBuilder;
 use async_zip::tokio::write::ZipFileWriter;
 use axum::Json;
 use axum::body::Body;
-use axum::extract::Path;
+use axum::extract::{ConnectInfo, Path, connect_info::Connected};
 use axum::extract::State;
 use axum::http::header::{self, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Local};
 use futures::TryStreamExt;
 use log::{error, warn};
 use rayhunter::qmdl::QmdlMessageReader;
 use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::pin;
 use std::sync::Arc;
 use tokio::fs::write;
@@ -71,13 +72,11 @@ pub struct ServerState {
 pub async fn get_qmdl(
     State(state): State<Arc<ServerState>>,
     Path(qmdl_name): Path<String>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
 ) -> Result<Response, (StatusCode, String)> {
-    if !state.config.raw_downloads_allowed() {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "Raw export disabled; requires explicit opt-in and loopback API bind".into(),
-        ));
-    }
+    require_raw_export(&state.config, connection, &headers)?;
+
     let qmdl_idx = qmdl_name.trim_end_matches(".qmdl");
     let qmdl_store = state.qmdl_store_lock.read().await;
     let (entry_index, _) = qmdl_store.entry_for_name(qmdl_idx).ok_or((
@@ -101,7 +100,11 @@ pub async fn get_qmdl(
         )
     })?;
 
-    let headers = [(CONTENT_TYPE, "application/octet-stream")];
+    let headers = [
+        (CONTENT_TYPE, "application/octet-stream"),
+        (header::CONTENT_DISPOSITION, "attachment"),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
     let body = Body::from_stream(qmdl_reader.into_qmdl_stream());
     Ok((headers, body).into_response())
 }
@@ -173,6 +176,127 @@ pub async fn get_config(
         .gotify_url
         .map(|u| crate::notifications::gotify_base_url(&u));
     Ok(Json(config))
+}
+
+/// Actual TCP endpoints, never addresses from HTTP forwarding headers.
+#[derive(Clone, Copy, Debug)]
+pub struct ConnectionInfo {
+    pub peer: SocketAddr,
+    pub local: Option<SocketAddr>,
+}
+
+impl Connected<axum::serve::IncomingStream<'_, tokio::net::TcpListener>> for ConnectionInfo {
+    fn connect_info(stream: axum::serve::IncomingStream<'_, tokio::net::TcpListener>) -> Self {
+        Self {
+            peer: *stream.remote_addr(),
+            local: stream.io().local_addr().ok(),
+        }
+    }
+}
+
+impl ConnectionInfo {
+    /// The supported M7350 default LAN. Check both ends of the connection,
+    /// then the literal HTTP authority to reject DNS-rebinding hostnames.
+    /// No client-provided X-Forwarded-For or other proxy headers are trusted.
+    fn is_tplink_lan_request(self, headers: &HeaderMap) -> bool {
+        let Some(local) = self.local else {
+            return false;
+        };
+        if local.ip() != IpAddr::V4(Ipv4Addr::new(192, 168, 0, 1)) {
+            return false;
+        }
+        let IpAddr::V4(peer) = self.peer.ip() else {
+            return false;
+        };
+        let [a, b, c, d] = peer.octets();
+        if (a, b, c) != (192, 168, 0) || !(2..=254).contains(&d) {
+            return false;
+        }
+        let authority = local.to_string();
+        let host_matches = |host: &str| {
+            host == authority.as_str() || (local.port() == 80 && host == "192.168.0.1")
+        };
+        let mut hosts = headers.get_all(header::HOST).iter();
+        if !hosts
+            .next()
+            .and_then(|host| host.to_str().ok())
+            .is_some_and(host_matches)
+            || hosts.next().is_some()
+        {
+            return false;
+        }
+        // Reject cross-origin requests that carry an Origin header.
+        let mut origins = headers.get_all(header::ORIGIN).iter();
+        match origins.next() {
+            None => true,
+            Some(origin) => {
+                origins.next().is_none()
+                    && origin
+                        .to_str()
+                        .ok()
+                        .and_then(|origin| origin.strip_prefix("http://"))
+                        .is_some_and(host_matches)
+            }
+        }
+    }
+}
+
+fn raw_export_allowed(config: &Config, connection: ConnectionInfo, headers: &HeaderMap) -> bool {
+    (config.raw_downloads_allowed()
+        && connection.peer.ip().is_loopback()
+        && connection.local.is_some_and(|local| local.ip().is_loopback()))
+        || (config.allow_lan_raw_downloads
+            && config.device == rayhunter::Device::Tplink
+            && connection.is_tplink_lan_request(headers))
+}
+
+pub(crate) fn require_raw_export(
+    config: &Config,
+    connection: ConnectionInfo,
+    headers: &HeaderMap,
+) -> Result<(), (StatusCode, String)> {
+    if raw_export_allowed(config, connection, headers) {
+        Ok(())
+    } else {
+        Err((
+            StatusCode::FORBIDDEN,
+            "Raw export requires explicit opt-in and a permitted loopback or direct TP-Link LAN connection".into(),
+        ))
+    }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
+pub struct RawExportStatus {
+    pub allowed: bool,
+    pub reason: &'static str,
+}
+
+#[cfg_attr(feature = "apidocs", utoipa::path(
+    get, path = "/api/raw-export-status", tag = "Recordings",
+    responses((status = 200, description = "Raw export access for this connection", body = RawExportStatus))
+))]
+pub async fn get_raw_export_status(
+    State(state): State<Arc<ServerState>>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let allowed = raw_export_allowed(&state.config, connection, &headers);
+    let reason = if allowed {
+        "Raw export is available"
+    } else if state.config.device == rayhunter::Device::Tplink
+        && connection.is_tplink_lan_request(&headers)
+    {
+        "Enable isolated TP-Link LAN downloads in Config → Storage Management"
+    } else if connection.peer.ip().is_loopback() {
+        "Loopback export requires the original loopback opt-in and bind"
+    } else {
+        "Raw export requires a direct connection to the opted-in TP-Link LAN at 192.168.0.1"
+    };
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(RawExportStatus { allowed, reason }),
+    )
 }
 
 /// Locally observed LTE measurements; no subscriber identity or location fix.
@@ -349,6 +473,8 @@ fn merged_config(
 ))]
 pub async fn set_config(
     State(state): State<Arc<ServerState>>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Result<(StatusCode, String), (StatusCode, String)> {
     let _guard = state.config_write_lock.lock().await;
@@ -359,6 +485,18 @@ pub async fn set_config(
         ));
     }
     let mut config = merged_config(&state.config, body)?;
+    // The new explicit LAN opt-in can only be enabled from the direct
+    // TP-Link default LAN. Revoking it is always permitted.
+    if config.allow_lan_raw_downloads
+        && !state.config.allow_lan_raw_downloads
+        && (state.config.device != rayhunter::Device::Tplink
+            || !connection.is_tplink_lan_request(&headers))
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Enable LAN downloads from the direct TP-Link hotspot dashboard at 192.168.0.1".into(),
+        ));
+    }
     if crate::config::internal_storage_mode() {
         crate::config::apply_internal_storage_limits(&mut config);
     }
@@ -665,13 +803,11 @@ pub async fn set_time_offset(Json(req): Json<SetTimeOffsetRequest>) -> StatusCod
 pub async fn get_zip(
     State(state): State<Arc<ServerState>>,
     Path(entry_name): Path<String>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
 ) -> Result<Response, (StatusCode, String)> {
-    if !state.config.raw_downloads_allowed() {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "Raw export disabled; requires explicit opt-in and loopback API bind".into(),
-        ));
-    }
+    require_raw_export(&state.config, connection, &headers)?;
+
     let qmdl_idx = entry_name.trim_end_matches(".zip").to_owned();
     let entry_index = {
         let qmdl_store = state.qmdl_store_lock.read().await;
@@ -777,7 +913,11 @@ pub async fn get_zip(
         }
     });
 
-    let headers = [(CONTENT_TYPE, "application/zip")];
+    let headers = [
+        (CONTENT_TYPE, "application/zip"),
+        (header::CONTENT_DISPOSITION, "attachment"),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
     let body = Body::from_stream(ReaderStream::new(reader));
     Ok((headers, body).into_response())
 }
@@ -1061,9 +1201,14 @@ mod tests {
             ..Config::default()
         };
         let (status, _body) =
-            set_config(State(state), Json(serde_json::to_value(malicious).unwrap()))
-                .await
-                .unwrap();
+            set_config(
+                State(state),
+                ConnectInfo(test_loopback_connection()),
+                HeaderMap::new(),
+                Json(serde_json::to_value(malicious).unwrap()),
+            )
+            .await
+            .unwrap();
         assert_eq!(status, StatusCode::ACCEPTED);
 
         // The persisted config must NOT have auth enabled.
@@ -1114,9 +1259,14 @@ mod tests {
         });
 
         // A normal config write that omits api_auth (default-constructed).
-        let (status, _) = set_config(State(state), Json(serde_json::json!({})))
-            .await
-            .unwrap();
+        let (status, _) = set_config(
+            State(state),
+            ConnectInfo(test_loopback_connection()),
+            HeaderMap::new(),
+            Json(serde_json::json!({})),
+        )
+        .await
+        .unwrap();
         assert_eq!(status, StatusCode::ACCEPTED);
 
         let parsed: Config =
@@ -1340,21 +1490,101 @@ mod tests {
         );
     }
 
+    fn test_loopback_connection() -> ConnectionInfo {
+        ConnectionInfo {
+            peer: "127.0.0.1:12345".parse().unwrap(),
+            local: Some("127.0.0.1:8080".parse().unwrap()),
+        }
+    }
+
+    #[test]
+    fn tplink_lan_export_requires_separate_opt_in_and_direct_tcp_endpoints() {
+        let mut cfg = Config {
+            device: rayhunter::Device::Tplink,
+            ..Config::default()
+        };
+        let direct = ConnectionInfo {
+            peer: "192.168.0.23:12345".parse().unwrap(),
+            local: Some("192.168.0.1:8080".parse().unwrap()),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("192.168.0.1:8080"));
+        assert!(!raw_export_allowed(&cfg, direct, &headers));
+        cfg.allow_raw_downloads = true; // legacy loopback opt-in isn't LAN consent
+        assert!(!raw_export_allowed(&cfg, direct, &headers));
+        cfg.allow_lan_raw_downloads = true;
+        assert!(raw_export_allowed(&cfg, direct, &headers));
+        for peer in [
+            "10.0.0.4:12345",
+            "8.8.8.8:12345",
+            "192.168.1.23:12345",
+            "192.168.0.255:12345",
+        ] {
+            assert!(!raw_export_allowed(
+                &cfg,
+                ConnectionInfo {
+                    peer: peer.parse().unwrap(),
+                    ..direct
+                },
+                &headers,
+            ));
+        }
+        for local in [None, Some("10.0.0.1:8080".parse().unwrap())] {
+            assert!(!raw_export_allowed(
+                &cfg,
+                ConnectionInfo { local, ..direct },
+                &headers,
+            ));
+        }
+        headers.insert(header::HOST, HeaderValue::from_static("untrusted.example:8080"));
+        assert!(!raw_export_allowed(&cfg, direct, &headers));
+        headers.insert(header::HOST, HeaderValue::from_static("192.168.0.1:8080"));
+        headers.insert(header::ORIGIN, HeaderValue::from_static("http://untrusted.example"));
+        assert!(!raw_export_allowed(&cfg, direct, &headers));
+        headers.remove(header::ORIGIN);
+        cfg.device = rayhunter::Device::Orbic;
+        assert!(!raw_export_allowed(&cfg, direct, &headers));
+        cfg.bind_address = "127.0.0.1".into();
+        assert!(raw_export_allowed(
+            &cfg,
+            test_loopback_connection(),
+            &HeaderMap::new()
+        ));
+    }
+
     #[tokio::test]
     async fn raw_exports_default_to_denied_even_with_valid_recording() {
         let (_temp_dir, store_lock) = create_test_qmdl_store().await;
         let name = create_test_entry_with_data(&store_lock, &create_test_container()).await;
         let state = create_test_server_state_with_config(store_lock, Config::default());
         assert!(matches!(
-            get_qmdl(State(state.clone()), Path(name.clone())).await,
+            get_qmdl(
+                State(state.clone()),
+                Path(name.clone()),
+                ConnectInfo(test_loopback_connection()),
+                HeaderMap::new(),
+            )
+            .await,
             Err((StatusCode::FORBIDDEN, _))
         ));
         assert!(matches!(
-            crate::pcap::get_pcap(State(state.clone()), Path(name.clone())).await,
+            crate::pcap::get_pcap(
+                State(state.clone()),
+                Path(name.clone()),
+                ConnectInfo(test_loopback_connection()),
+                HeaderMap::new(),
+            )
+            .await,
             Err((StatusCode::FORBIDDEN, _))
         ));
         assert!(matches!(
-            get_zip(State(state.clone()), Path(name)).await,
+            get_zip(
+                State(state.clone()),
+                Path(name),
+                ConnectInfo(test_loopback_connection()),
+                HeaderMap::new(),
+            )
+            .await,
             Err((StatusCode::FORBIDDEN, _))
         ));
         assert!(matches!(
@@ -1377,9 +1607,14 @@ mod tests {
         let entry_name = create_test_entry_with_data(&store_lock, &test_qmdl_data).await;
         let state = create_test_server_state(store_lock);
 
-        let response = get_zip(State(state), Path(entry_name.clone()))
-            .await
-            .unwrap();
+        let response = get_zip(
+            State(state),
+            Path(entry_name.clone()),
+            ConnectInfo(test_loopback_connection()),
+            HeaderMap::new(),
+        )
+        .await
+        .unwrap();
 
         let headers = response.headers();
         assert_eq!(headers.get("content-type").unwrap(), "application/zip");

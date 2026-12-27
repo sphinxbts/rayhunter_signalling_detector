@@ -22,6 +22,9 @@
 </script>
 
 <Modal bind:shown title="Logs">
+    <a href="/api/log" download="rayhunter.log" class="inline-block mb-2 text-blue-600 underline">
+        Download daemon log (.log)
+    </a>
     <div class="bg-gray-100 border border-gray-100 rounded-md overflow-scroll">
         <pre class="m-2">{content}</pre>
     </div>

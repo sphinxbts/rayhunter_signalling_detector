@@ -71,6 +71,25 @@ port-trigger deletion, recovery, daemon restart, TCP/23 closure and WAN
 exposure need hardware verification. Failure or interruption can leave
 root access open. The Rayhunter management UI supports optional HTTP Basic authentication; enable it in the local configuration file, and verify the access boundary on-device. Basic Auth over plain HTTP is not encryption. Do not treat this as a field-ready release.
 
+## Export recordings
+
+Raw PCAP, QMDL and ZIP downloads are disabled by default. From a Mac
+connected to your isolated hotspot, open the literal default dashboard URL
+`http://192.168.0.1:8080` (or its configured port), then enable
+**Config > Storage Management > Allow raw PCAP, QMDL and ZIP downloads on
+isolated TP-Link LAN**; save and allow the daemon to restart. Existing
+recordings are not modified. The separate opt-in is accepted only from a
+direct LAN connection. Downloads check actual TCP local and peer addresses
+(192.168.0.1, 192.168.0.2–254), literal Host and any Origin header, not
+forwarding headers. This release intentionally supports the default subnet;
+a custom gateway needs a separate reviewed configuration. Optional
+`[api_auth]` is still respected, but no password is required if it is
+disabled. **All connected hotspot clients can then download sensitive
+recordings.** Use only on your own isolated Wi-Fi/USB network and disable
+the option before reconnecting other clients. Do not expose or proxy the
+management service over WAN. The original loopback opt-in remains available.
+The Logs modal also offers the existing device text log as a download.
+
 ## Build
 
 Use the pinned Rust toolchain and Node/npm. The local package uses the

@@ -363,8 +363,20 @@
                         <input id="max_recording_age_days" type="number" min="0" bind:value={config.max_recording_age_days} class="form-control w-full" />
                     </FormField>
                     <p>Flagged and active recordings are protected from automatic deletion. The disk safety threshold can stop recording.</p>
-                    <CheckboxField id="allow_raw_downloads" label="Allow raw QMDL/ZIP export on loopback only"
-                        bind:checked={config.allow_raw_downloads} help="Requires a loopback API bind configured locally. Raw recordings can contain private data." />
+                    <CheckboxField
+                        id="allow_raw_downloads"
+                        label="Allow PCAP, QMDL and ZIP downloads on loopback"
+                        bind:checked={config.allow_raw_downloads}
+                        help="Requires a loopback API bind configured locally."
+                    />
+                    {#if config.device === 'tplink'}
+                        <CheckboxField
+                            id="allow_lan_raw_downloads"
+                            label="Allow raw PCAP, QMDL and ZIP downloads on isolated TP-Link LAN"
+                            bind:checked={config.allow_lan_raw_downloads}
+                            help="Only direct connections to 192.168.0.1 from its local subnet. Raw recordings are sensitive. Without API authentication, any connected hotspot client can download them; use only on your own isolated hotspot."
+                        />
+                    {/if}
 
                     <FormField
                         id="min_space_to_start_recording_mb"

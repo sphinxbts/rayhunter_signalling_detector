@@ -213,7 +213,7 @@ async fn daemon_enforces_basic_auth_when_configured() {
     let port = pick_free_port();
     let (_tmp, config_path) = seed_config(
         port,
-        "[api_auth]\nusername = \"admin\"\npassword = \"s3cret\"\n",
+        "allow_raw_downloads = true\nbind_address = \"127.0.0.1\"\n[api_auth]\nusername = \"admin\"\npassword = \"s3cret\"\n",
     );
     let mut guard = spawn_daemon(&config_path);
 
@@ -276,6 +276,40 @@ async fn daemon_enforces_basic_auth_when_configured() {
         "correct credentials must be accepted, got {}",
         resp.status(),
     );
+
+    // The raw export endpoints and the capability used by the GUI are
+    // protected by the same authentication middleware.
+    for path in [
+        "/api/raw-export-status",
+        "/api/qmdl/nonexistent.qmdl",
+        "/api/pcap/nonexistent.pcapng",
+        "/api/zip/nonexistent.zip",
+    ] {
+        let resp = client.get(format!("{base}{path}")).send().await.unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED, "{path}");
+    }
+    let resp = client
+        .get(format!("{base}/api/raw-export-status"))
+        .basic_auth("admin", Some("s3cret"))
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success());
+    let status: serde_json::Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+    assert_eq!(status["allowed"].as_bool(), Some(true));
+    for path in [
+        "/api/qmdl/nonexistent.qmdl",
+        "/api/pcap/nonexistent.pcapng",
+        "/api/zip/nonexistent.zip",
+    ] {
+        let resp = client
+            .get(format!("{base}{path}"))
+            .basic_auth("admin", Some("s3cret"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND, "{path}");
+    }
 
     // The static UI itself is protected: 401 without creds, 200 with.
     let resp = client

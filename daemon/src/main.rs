@@ -67,6 +67,10 @@ fn get_router() -> AppRouter {
         .route("/api/pcap/{name}", get(get_pcap))
         .route("/api/qmdl/{name}", get(get_qmdl))
         .route("/api/zip/{name}", get(get_zip))
+        .route(
+            "/api/raw-export-status",
+            get(crate::server::get_raw_export_status),
+        )
         .route("/api/system-stats", get(get_system_stats))
         .route("/api/update-status", get(get_update_status))
         .route("/api/qmdl-manifest", get(get_qmdl_manifest))
@@ -127,7 +131,10 @@ async fn run_server(
 
     task_tracker.spawn(async move {
         info!("The orca is hunting for stingrays...");
-        axum::serve(listener, app)
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<crate::server::ConnectionInfo>(),
+        )
             .with_graceful_shutdown(shutdown_token.cancelled_owned())
             .await
             .unwrap();

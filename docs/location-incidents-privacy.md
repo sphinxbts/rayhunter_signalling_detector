@@ -100,8 +100,15 @@ can increase analysis-file size; monitor resource usage on hardware.
   notification/upload destinations require fresh opt-in. Optional raw
   upload is a separate explicit, sensitive-data export, never a redacted
   notification.
-- Raw HTTP export requires explicit `allow_raw_downloads = true` and
-  an API bind to loopback. It is not enabled by toggling a detector.
+- Raw HTTP export normally requires explicit `allow_raw_downloads = true`
+  and a loopback API bind. A separate, off-by-default TP-Link-only
+  `allow_lan_raw_downloads` opt-in permits direct default-hotspot LAN clients
+  (192.168.0.2–254 connected to 192.168.0.1 with the literal HTTP Host).
+  It is not enabled by toggling a detector. Changing the LAN setting to on
+  in the API requires that same direct LAN connection. Optional API auth
+  remains enforced when configured. Without it, every connected hotspot
+  client can download sensitive captures. No forwarding headers are
+  trusted; do not proxy this endpoint or expose it to WAN.
   Raw export links are hidden when not allowed. No general network
   administration authentication added; other management/report/log/GPS
   endpoints and LAN/WAN binding still require security review before

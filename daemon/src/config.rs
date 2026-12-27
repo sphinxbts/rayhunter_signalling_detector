@@ -109,6 +109,10 @@ pub struct Config {
     pub bind_address: String,
     /// Explicit opt-in; raw QMDL/ZIP export also requires a loopback bind.
     pub allow_raw_downloads: bool,
+    /// Separate explicit opt-in for downloads from the isolated TP-Link LAN
+    /// at its default gateway. Every request is checked against its TCP
+    /// endpoints and literal Host; never enable on a shared hotspot.
+    pub allow_lan_raw_downloads: bool,
     /// Explicit opt-in for outbound, redacted notifications.
     pub allow_external_notifications: bool,
     /// Explicit opt-in for sensitive raw recording upload (off by default).
@@ -389,6 +393,7 @@ impl Default for Config {
             port: 8080,
             bind_address: "0.0.0.0".to_string(),
             allow_raw_downloads: false,
+            allow_lan_raw_downloads: false,
             allow_external_notifications: false,
             allow_raw_uploads: false,
             rotate_recording_mb: 64,
@@ -624,6 +629,7 @@ mod tests {
         assert!(!cfg.allow_external_notifications);
         assert!(!cfg.allow_raw_uploads);
         assert!(!cfg.raw_downloads_allowed());
+        assert!(!cfg.allow_lan_raw_downloads);
         assert!(!cfg.auto_check_updates);
         assert!(!cfg.analyzers.lpp_location_request && !cfg.analyzers.lpp_location_tracking);
         assert_eq!(
@@ -877,6 +883,7 @@ mod tests {
         "qmdl_store_path",
         "allow_external_notifications",
         "allow_raw_downloads",
+        "allow_lan_raw_downloads",
         "allow_raw_uploads",
         "rotate_recording_mb",
         "port",

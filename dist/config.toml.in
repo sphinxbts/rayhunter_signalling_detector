@@ -25,8 +25,11 @@ key_input_mode = 0
 
 # If set, attempts to send a notification to the url when a new warning is triggered
 # Data export and notification opt-ins (false unless explicitly enabled).
-# Raw browser export also requires binding the HTTP API to loopback.
+# Original loopback-only browser export.
 allow_raw_downloads = false
+# Explicitly permit raw downloads on the isolated default TP-Link LAN.
+# Without API authentication, every connected hotspot client can download.
+allow_lan_raw_downloads = false
 allow_raw_uploads = false
 allow_external_notifications = false
 # Soft QMDL limits; active/flagged recordings are protected. 0 disables.

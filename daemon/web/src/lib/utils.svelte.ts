@@ -78,6 +78,7 @@ export interface Config {
     internal_storage_guard?: boolean;
     capture_profile: 'full' | 'signalling' | 'measurements' | 'forensic';
     allow_raw_downloads: boolean;
+    allow_lan_raw_downloads: boolean;
     allow_external_notifications: boolean;
     allow_raw_uploads: boolean;
     rotate_recording_mb: number;
@@ -175,6 +176,15 @@ export async function get_system_stats(): Promise<SystemStats> {
 
 export async function get_logs(): Promise<string> {
     return await req('GET', '/api/log');
+}
+
+export interface RawExportStatus {
+    allowed: boolean;
+    reason: string;
+}
+
+export async function get_raw_export_status(): Promise<RawExportStatus> {
+    return JSON.parse(await req('GET', '/api/raw-export-status'));
 }
 
 export async function get_config(): Promise<Config> {

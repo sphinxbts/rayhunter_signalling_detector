@@ -6,6 +6,7 @@
         get_update_status,
         get_gps,
         get_config,
+        get_raw_export_status,
         GpsMode,
         type UpdateStatus,
         type GpsData,
@@ -32,6 +33,7 @@
     let manager: AnalysisManager = new AnalysisManager();
     let loaded = $state(false);
     let raw_exports = $state(false);
+    let raw_export_reason = $state('Checking export access…');
     let filter_threshold: boolean = $state(false);
     let entries: ManifestEntry[] = $state([]);
     let current_entry: ManifestEntry | undefined = $state(undefined);
@@ -85,7 +87,14 @@
                     update_status = null;
                 }
                 const config = await get_config();
-                raw_exports = config.allow_raw_downloads && (config.bind_address === '127.0.0.1' || config.bind_address === '::1');
+                try {
+                    const status = await get_raw_export_status();
+                    raw_exports = status.allowed;
+                    raw_export_reason = status.reason;
+                } catch {
+                    raw_exports = false;
+                    raw_export_reason = 'Raw export status unavailable';
+                }
                 gps_mode = config.gps_mode;
                 gps_data = await get_gps();
                 update_error = undefined;
@@ -266,6 +275,9 @@
     <NoDiagMessagesAlert entry={current_entry} />
     <UpdateNotice status={update_status} />
     {#if loaded}
+        {#if !raw_exports}
+            <p class="text-sm text-gray-600">{raw_export_reason}</p>
+        {/if}
         <div class="flex flex-col lg:flex-row gap-4">
             {#if current_entry}
                 <Card

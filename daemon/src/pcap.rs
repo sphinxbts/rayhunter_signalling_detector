@@ -1,13 +1,13 @@
 use crate::gps::{GpsRecord, load_gps_records};
 use crate::qmdl_store::FileKind;
-use crate::server::ServerState;
+use crate::server::{ConnectionInfo, ServerState};
 
 use crate::config::GpsMode;
 use anyhow::Error;
 use axum::body::Body;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
-use axum::http::header::CONTENT_TYPE;
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 use log::error;
 use rayhunter::gsmtap::parser as gsmtap_parser;
@@ -35,13 +35,10 @@ use tokio_util::io::ReaderStream;
 pub async fn get_pcap(
     State(state): State<Arc<ServerState>>,
     Path(mut qmdl_name): Path<String>,
+    ConnectInfo(connection): ConnectInfo<ConnectionInfo>,
+    headers: HeaderMap,
 ) -> Result<Response, (StatusCode, String)> {
-    if !state.config.raw_downloads_allowed() {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "Raw export disabled; requires explicit opt-in and loopback API bind".into(),
-        ));
-    }
+    crate::server::require_raw_export(&state.config, connection, &headers)?;
     let qmdl_store = state.qmdl_store_lock.read().await;
     if qmdl_name.ends_with("pcapng") {
         qmdl_name = qmdl_name.trim_end_matches(".pcapng").to_string();
@@ -74,7 +71,11 @@ pub async fn get_pcap(
         }
     });
 
-    let headers = [(CONTENT_TYPE, "application/vnd.tcpdump.pcap")];
+    let headers = [
+        (CONTENT_TYPE, "application/vnd.tcpdump.pcap"),
+        (CONTENT_DISPOSITION, "attachment"),
+        (CACHE_CONTROL, "no-store"),
+    ];
     let body = Body::from_stream(ReaderStream::new(reader));
     Ok((headers, body).into_response())
 }
