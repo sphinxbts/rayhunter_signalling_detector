@@ -89,7 +89,22 @@ pub const LOG_CODES_SIGNALLING_ONLY: [u32; 10] = [
     log_codes::LOG_LTE_NAS_EMM_OTA_OUT_MSG_LOG_C,
 ];
 
-const BUFFER_LEN: usize = 1024 * 1024 * 10;
+/// T-OR-137: signalling plus idle ML1 and RACH response logs. No user IP,
+/// MAC transport blocks or undocumented timing log. Protected NAS copies are
+/// retained for security-context correlation, when the modem supplies them.
+pub const LOG_CODES_MEASUREMENTS: [u32; 15] = [
+    0x5226, 0x512f, 0x412f, 0xb0c0, 0xb821, 0x713a, 0xb0e2, 0xb0e3, 0xb0ec, 0xb0ed, 0xb17f, 0xb180,
+    0xb062, 0xb0ea, 0xb0eb,
+];
+
+/// Orbic patch 0065: full DIAG profile plus seven targeted forensic logs.
+pub const LOG_CODES_FORENSIC: [u32; 24] = [
+    0x5226, 0x512f, 0x412f, 0xb0c0, 0xb821, 0x713a, 0xb0e2, 0xb0e3, 0xb0ec, 0xb0ed, 0x11eb, 0xb17f,
+    0xb180, 0xb062, 0xb063, 0xb064, 0xb114, 0xb0ea, 0xb0eb, 0xb0c1, 0xb0c2, 0xb061, 0xb167, 0xb168,
+];
+
+// The container parser bounds counts by the same size (`MAX_CONTAINER_BYTES`).
+const BUFFER_LEN: usize = crate::diag::MAX_CONTAINER_BYTES as usize;
 const MEMORY_DEVICE_MODE: u32 = 2;
 
 #[cfg(target_env = "musl")]

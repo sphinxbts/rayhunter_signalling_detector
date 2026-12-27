@@ -4,8 +4,11 @@ use crate::qmdl_store::RecordingStoreError;
 
 #[derive(Error, Debug)]
 pub enum RayhunterError {
+    /// Holds only a sanitized description (see `config::describe_toml_error`):
+    /// a `toml::de::Error` carries the raw document, secrets included, and
+    /// `main` prints the error's `Debug` form on exit.
     #[error("Config file parsing error: {0}")]
-    ConfigFileParsingError(#[from] toml::de::Error),
+    ConfigFileParsingError(String),
     #[error("Tokio error: {0}")]
     TokioError(#[from] tokio::io::Error),
     #[error("QmdlStore error: {0}")]

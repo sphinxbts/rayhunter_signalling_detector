@@ -1,204 +1,361 @@
-//! Flags authentication failures and rejects that indicate the network could
-//! not run a valid EPS-AKA exchange -- the signature of a false base station
-//! that has no access to the subscriber's home keys (HSS) and therefore cannot
-//! produce a valid authentication token (AUTN).
-//!
-//! - The UE sends an `Authentication Failure` (uplink) when the AUTN it received
-//!   fails verification: EMM cause #20 (MAC failure -- the AUTN's integrity code
-//!   is wrong, i.e. a forged or invalid challenge), #21 (synch failure -- a
-//!   replayed/old vector, or a genuine SQN desynchronisation), or #26 (non-EPS
-//!   authentication unacceptable).
-//! - An `Authentication Reject` (downlink) is sent by a network that cannot
-//!   validate the UE -- an invalid RES, or an unprovisioned/revoked/roaming-barred
-//!   SIM -- or is injected unilaterally by a rogue base station to invalidate the
-//!   USIM until reboot (TS 24.301 5.4.2.5). Note the UE replies to a bad AUTN with
-//!   an `Authentication Failure`, not a Response, so there is no response to
-//!   reject. On a home network with a valid, active USIM a reject should not
-//!   happen.
-//!
-//! #20 (MAC failure) on a home network is close to impossible without an attack
-//! or a broken SIM (High). #21 occurs legitimately after an SQN resync (followed
-//! immediately by a successful re-authentication) and on SIM swaps, so it is Low
-//! (a stateful check could raise it when no re-authentication follows). #26 is
-//! Medium. An `Authentication Reject` is High. Keys on the message/cause alone
-//! (no state). Causal and low false-positive, but off by default until
-//! calibrated: a genuine SQN resync fires #21, and an inactive/unprovisioned SIM
-//! can draw a legitimate `Authentication Reject` on every attach/auth retry
-//! (deduplication is deferred). See TS 24.301 5.4.2; the Devilray study and
-//! prior CSS literature.
-//!
-//! Scope: this operates on the plain/decrypted NAS the Rayhunter DIAG pipeline
-//! delivers, like every analyzer here -- it matches `NASMessage::EMMMessage`
-//! directly and does not unwrap a security-protected NAS container. Once a UE
-//! holds a current EPS security context it may send `Authentication Failure`
-//! integrity-protected (TS 24.301 4.4.4.2); on a raw GSMTAP/PCAP feed that
-//! carried an unciphered security-protected wrapper, that message would be
-//! skipped rather than decoded. The decrypted DIAG logs Rayhunter feeds it are
-//! not expected to carry such a wrapper, pending on-device verification of the
-//! modem's NAS security-header handling.
-
-use std::borrow::Cow;
-
-use chrono::{DateTime, FixedOffset};
-use pycrate_rs::nas::NASMessage;
-use pycrate_rs::nas::emm::EMMMessage;
-use pycrate_rs::nas::generated::emm::emm_authentication_failure::EMMCauseEMMCause as AuthFailureCause;
-
-use super::analyzer::{Analyzer, Event, EventType};
+//! T-OR-109: bounded authentication retry context. A response alone does not
+//! prove authentication success. A new challenge/response followed by NAS
+//! Security Mode Complete or Attach Accept is evidence of recovery, not
+//! cryptographic verification by Rayhunter.
+use super::analyzer::{Analyzer, Event, EventType, HeuristicInput, RadioContext};
 use super::information_element::{InformationElement, LteInformationElement};
+use chrono::{DateTime, FixedOffset, TimeDelta};
+use pycrate_rs::nas::generated::emm::emm_authentication_failure::EMMCauseEMMCause as Cause;
+use pycrate_rs::nas::{NASMessage, emm::EMMMessage};
+use std::{borrow::Cow, collections::BTreeMap};
 
-pub struct AuthFailureAnalyzer;
-
+type Ts = DateTime<FixedOffset>;
+#[derive(Default)]
+pub struct AuthFailureAnalyzer {
+    synch: Option<Ts>,
+    challenge: bool,
+    response: bool,
+    security_command: bool,
+    recovered: bool,
+    last: BTreeMap<u8, Ts>,
+    last_ts: Option<Ts>,
+    cell: Option<(u32, u16)>,
+}
+fn warning(code: u8, severity: EventType, reason: &str) -> Event {
+    Event {
+        event_type: severity,
+        message: match code {
+            20 => format!("Authentication Failure #20 (MAC failure); {reason}"),
+            21 => format!("Authentication Failure #21 (synch failure); {reason}"),
+            26 => format!(
+                "Authentication Failure #26 (non-EPS authentication unacceptable); {reason}"
+            ),
+            _ => format!("Authentication Reject received; {reason}"),
+        },
+    }
+}
+impl AuthFailureAnalyzer {
+    fn clear_session(&mut self) {
+        self.synch = None;
+        self.challenge = false;
+        self.response = false;
+        self.security_command = false;
+        self.recovered = false;
+    }
+    fn tick(&mut self, ts: Ts) -> Vec<Event> {
+        if self
+            .last_ts
+            .is_some_and(|last| ts < last || ts - last > TimeDelta::seconds(30))
+        {
+            self.reset_context();
+        }
+        self.last_ts = Some(ts);
+        if self
+            .synch
+            .is_some_and(|start| ts - start >= TimeDelta::seconds(5))
+        {
+            self.synch = None;
+            self.challenge = false;
+            self.response = false;
+            self.security_command = false;
+            self.recovered = false;
+            self.last.insert(21, ts);
+            return vec![warning(
+                21,
+                EventType::Low,
+                "no complete recovery sequence observed within 5 seconds; cause inconclusive",
+            )];
+        }
+        vec![]
+    }
+    fn event_once(&mut self, code: u8, ts: Ts, severity: EventType, reason: &str) -> Option<Event> {
+        if self
+            .last
+            .get(&code)
+            .is_some_and(|t| ts >= *t && ts - *t < TimeDelta::seconds(15))
+        {
+            return None;
+        }
+        self.last.insert(code, ts);
+        Some(warning(code, severity, reason))
+    }
+    fn step(&mut self, input: &HeuristicInput, ts: Ts) -> Vec<Event> {
+        let mut out = self.tick(ts);
+        let HeuristicInput::InformationElement(ie) = input else {
+            return out;
+        };
+        let InformationElement::LTE(lte) = ie else {
+            if matches!(
+                ie,
+                InformationElement::GSM
+                    | InformationElement::GsmSignalling(_)
+                    | InformationElement::UMTS
+                    | InformationElement::FiveG
+            ) {
+                self.reset_context();
+            }
+            return out;
+        };
+        if let LteInformationElement::DlDcch(msg) = lte.as_ref()
+            && matches!(
+                &msg.message,
+                telcom_parser::lte_rrc::DL_DCCH_MessageType::C1(
+                    telcom_parser::lte_rrc::DL_DCCH_MessageType_c1::RrcConnectionRelease(_)
+                )
+            )
+        {
+            self.clear_session();
+            return out;
+        }
+        let LteInformationElement::NAS(NASMessage::EMMMessage(emm)) = lte.as_ref() else {
+            return out;
+        };
+        match emm {
+            EMMMessage::EMMAttachRequest(_) => {
+                self.synch = None;
+                self.challenge = false;
+                self.response = false;
+                self.security_command = false;
+                self.recovered = false;
+            }
+            EMMMessage::EMMAuthenticationRequest(_) => {
+                self.challenge = true;
+                self.response = false;
+                self.security_command = false;
+                self.recovered = false;
+            }
+            EMMMessage::EMMAuthenticationResponse(_) if self.challenge => self.response = true,
+            EMMMessage::EMMSecurityModeCommand(_) if self.challenge && self.response => {
+                self.security_command = true
+            }
+            EMMMessage::EMMSecurityModeComplete(_) if self.security_command => {
+                self.synch = None;
+                self.recovered = true;
+                self.challenge = false;
+                self.response = false;
+                self.security_command = false;
+            }
+            EMMMessage::EMMAttachAccept(_) if self.challenge && self.response => {
+                self.synch = None;
+                self.recovered = true;
+                self.challenge = false;
+                self.response = false;
+                self.security_command = false;
+            }
+            EMMMessage::EMMAuthenticationFailure(f) => {
+                let new_challenge = self.challenge;
+                self.challenge = false;
+                self.response = false;
+                self.security_command = false;
+                self.recovered = false;
+                let code = match f.emm_cause.inner {
+                    Cause::MACFailure => 20,
+                    Cause::SynchFailure => 21,
+                    Cause::NonEPSAuthenticationUnacceptable => 26,
+                    _ => return out,
+                };
+                if code == 21 {
+                    if self.synch.is_some() && new_challenge {
+                        self.synch = None;
+                        out.extend(self.event_once(21,ts,EventType::Medium,"repeated synchronization failure without observed recovery; may be a genuine SIM/network issue"));
+                    } else if self.synch.is_none()
+                        && !self
+                            .last
+                            .get(&21)
+                            .is_some_and(|t| ts >= *t && ts - *t < TimeDelta::seconds(15))
+                    {
+                        self.synch = Some(ts);
+                    }
+                } else {
+                    self.synch = None;
+                    out.extend(self.event_once(
+                        code,
+                        ts,
+                        if code == 20 {
+                            EventType::High
+                        } else {
+                            EventType::Medium
+                        },
+                        "plausible authentication anomaly; SIM/network failures are possible",
+                    ));
+                }
+            }
+            EMMMessage::EMMAuthenticationReject(_) => {
+                let reason = if self.synch.take().is_some() {
+                    "explicit reject after synchronization failure"
+                } else if self.recovered {
+                    "after observed recovery; security context may have changed"
+                } else {
+                    "before observed authentication success; provisioning/roaming can explain this"
+                };
+                let severity = if self.recovered {
+                    EventType::Informational
+                } else {
+                    EventType::High
+                };
+                out.extend(self.event_once(84, ts, severity, reason));
+                self.challenge = false;
+                self.response = false;
+                self.security_command = false;
+                self.recovered = false;
+            }
+            _ => {}
+        }
+        out
+    }
+}
 impl Analyzer for AuthFailureAnalyzer {
     fn get_name(&self) -> Cow<'_, str> {
-        Cow::from("Authentication failure or reject")
+        Cow::Borrowed("Authentication failure or reject")
     }
-
     fn get_description(&self) -> Cow<'_, str> {
-        Cow::from(
-            "Flags a NAS Authentication Failure (EMM cause #20 MAC failure, #21 synch failure, or \
-             #26 non-EPS authentication unacceptable) or an Authentication Reject. A false base \
-             station with no access to the subscriber's home keys cannot produce a valid AUTN, so \
-             the USIM rejects the challenge with an Authentication Failure (#20 especially). An \
-             Authentication Reject is sent by a network that cannot validate the UE (invalid RES, or \
-             an unprovisioned/revoked SIM) or injected by a rogue base station to invalidate the \
-             USIM. #20 on a home network is near-impossible without an attack or a broken SIM \
-             (High); #21 can be a genuine SQN resync or a SIM swap (Low); #26 is Medium; an \
-             Authentication Reject is High, but an inactive/unprovisioned SIM can draw one \
-             legitimately on every attach/auth retry. Keys on the message/cause alone.",
+        Cow::Borrowed(
+            "Classifies EPS authentication failures/rejects, suppresses synchronization failures followed by an observed challenge-response and security completion or attach accept, deduplicates retries, and treats missing context as inconclusive. Off by default.",
         )
     }
-
     fn get_version(&self) -> u32 {
-        0
+        2
     }
-
     fn analyze_information_element(
         &mut self,
         ie: &InformationElement,
-        _packet_num: usize,
-        _timestamp: DateTime<FixedOffset>,
+        _: usize,
+        ts: Ts,
     ) -> Option<Event> {
-        let InformationElement::LTE(lte) = ie else {
-            return None;
-        };
-        let LteInformationElement::NAS(NASMessage::EMMMessage(emm)) = lte.as_ref() else {
-            return None;
-        };
-        match emm {
-            EMMMessage::EMMAuthenticationFailure(failure) => {
-                let (severity, cause) = match failure.emm_cause.inner {
-                    AuthFailureCause::MACFailure => (EventType::High, "#20 (MAC failure)"),
-                    // #21 is benign-prone: a genuine SQN resync sends it and then
-                    // re-authenticates within milliseconds, so it is Low until a
-                    // stateful check can suppress the resync-then-success case.
-                    AuthFailureCause::SynchFailure => (EventType::Low, "#21 (synch failure)"),
-                    AuthFailureCause::NonEPSAuthenticationUnacceptable => (
-                        EventType::Medium,
-                        "#26 (non-EPS authentication unacceptable)",
-                    ),
-                    _ => return None,
-                };
-                Some(Event {
-                    event_type: severity,
-                    message: format!("Authentication Failure with EMM cause {cause}"),
-                })
-            }
-            EMMMessage::EMMAuthenticationReject(_) => Some(Event {
-                event_type: EventType::High,
-                // Factual only -- the analyzer checks neither PLMN nor SIM state;
-                // interpretation is in get_description().
-                message: "Authentication Reject received".to_string(),
-            }),
-            _ => None,
+        self.step(&HeuristicInput::InformationElement(ie), ts)
+            .into_iter()
+            .next()
+    }
+    fn analyze_events(&mut self, input: &HeuristicInput, _: usize, ts: Ts) -> Vec<Event> {
+        self.step(input, ts)
+    }
+    fn report_skipped_packet(&mut self, ts: Ts) -> Option<Event> {
+        self.tick(ts).into_iter().next()
+    }
+    fn reset_context(&mut self) {
+        self.synch = None;
+        self.challenge = false;
+        self.response = false;
+        self.security_command = false;
+        self.recovered = false;
+        self.last.clear();
+        self.last_ts = None;
+        self.cell = None;
+    }
+    fn observe_radio_context(&mut self, context: RadioContext) {
+        let key = (context.earfcn, context.pci);
+        if self.cell.is_some_and(|c| c != key) {
+            self.reset_context();
         }
+        self.cell = Some(key);
+    }
+    fn finish(&mut self) -> Vec<Event> {
+        self.synch
+            .take()
+            .map(|_| {
+                warning(
+                    21,
+                    EventType::Informational,
+                    "recording ended before recovery could be established",
+                )
+            })
+            .into_iter()
+            .collect()
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::test_util::{collect_events, emm_message, packet_time};
-
-    // EMM message type identifiers (TS 24.301 table 9.8.1).
-    const AUTHENTICATION_REJECT: u8 = 84;
-    const AUTHENTICATION_FAILURE: u8 = 92;
-    // EMM cause values.
-    const CAUSE_MAC_FAILURE: u8 = 20;
-    const CAUSE_SYNCH_FAILURE: u8 = 21;
-    const CAUSE_NON_EPS_AUTH_UNACCEPTABLE: u8 = 26;
-    const CAUSE_CONGESTION: u8 = 22;
-
-    fn run(message_type: u8, body: &[u8]) -> Vec<(usize, Event)> {
-        let mut analyzer = AuthFailureAnalyzer;
-        collect_events(
-            &mut analyzer,
-            &[(emm_message(message_type, body), packet_time(0))],
+    use crate::analysis::test_util::{emm_message, packet_time};
+    fn input(a: &mut AuthFailureAnalyzer, kind: u8, body: &[u8], t: i64) -> Vec<Event> {
+        a.step(
+            &HeuristicInput::InformationElement(&emm_message(kind, body)),
+            packet_time(t),
         )
     }
-
     #[test]
-    fn mac_failure_is_high() {
-        let events = run(AUTHENTICATION_FAILURE, &[CAUSE_MAC_FAILURE]);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].1.event_type, EventType::High);
-        assert!(events[0].1.message.contains("#20"));
+    fn direct_failure_and_storm_deduplicated() {
+        let mut a = AuthFailureAnalyzer::default();
+        assert_eq!(input(&mut a, 92, &[20], 0)[0].event_type, EventType::High);
+        assert!(input(&mut a, 92, &[20], 1).is_empty());
+        assert_eq!(input(&mut a, 92, &[26], 2)[0].event_type, EventType::Medium);
     }
-
     #[test]
-    fn synch_failure_is_low() {
-        let events = run(AUTHENTICATION_FAILURE, &[CAUSE_SYNCH_FAILURE]);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].1.event_type, EventType::Low);
-        assert!(events[0].1.message.contains("#21"));
+    fn timeout_and_truncation_differ() {
+        let mut a = AuthFailureAnalyzer::default();
+        assert!(input(&mut a, 92, &[21], 0).is_empty());
+        assert!(a.tick(packet_time(4)).is_empty());
+        assert_eq!(a.tick(packet_time(5))[0].event_type, EventType::Low);
+        let mut a = AuthFailureAnalyzer::default();
+        input(&mut a, 92, &[21], 0);
+        assert_eq!(a.finish()[0].event_type, EventType::Informational);
     }
-
     #[test]
-    fn synch_failure_with_auts_tlv_parses() {
-        // A real #21 carries the Authentication-failure-parameter TLV (tag 0x30,
-        // length 14, a 14-byte AUTS) -- exercise pycrate decoding it, not just the
-        // bare cause.
-        let mut body = vec![CAUSE_SYNCH_FAILURE, 0x30, 14];
-        body.extend_from_slice(&[0xAB; 14]);
-        let events = run(AUTHENTICATION_FAILURE, &body);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].1.event_type, EventType::Low);
-        assert!(events[0].1.message.contains("#21"));
+    fn repeated_resync_and_explicit_reject() {
+        let mut a = AuthFailureAnalyzer::default();
+        input(&mut a, 92, &[21], 0);
+        assert!(input(&mut a, 92, &[21], 1).is_empty()); // retransmission without challenge
+        let mut request = vec![1];
+        request.extend([0x11; 16]);
+        request.push(16);
+        request.extend([0x22; 16]);
+        input(&mut a, 82, &request, 2);
+        assert_eq!(input(&mut a, 92, &[21], 3)[0].event_type, EventType::Medium);
+        assert!(input(&mut a, 92, &[21], 4).is_empty());
+        let mut a = AuthFailureAnalyzer::default();
+        input(&mut a, 92, &[21], 0);
+        assert_eq!(input(&mut a, 84, &[], 1)[0].event_type, EventType::High);
     }
-
     #[test]
-    fn non_eps_failure_is_medium() {
-        let events = run(AUTHENTICATION_FAILURE, &[CAUSE_NON_EPS_AUTH_UNACCEPTABLE]);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].1.event_type, EventType::Medium);
-        assert!(events[0].1.message.contains("#26"));
+    fn auts_tlv_and_unrelated_messages_are_safe() {
+        let mut a = AuthFailureAnalyzer::default();
+        let mut body = vec![21, 0x30, 14];
+        body.extend([0xab; 14]);
+        assert!(input(&mut a, 92, &body, 0).is_empty());
+        assert!(input(&mut a, 85, &[1], 1).is_empty());
+        assert!(input(&mut a, 92, &[22], 2).is_empty());
+        assert_eq!(a.tick(packet_time(5))[0].event_type, EventType::Low);
+        assert!(
+            a.step(
+                &HeuristicInput::InformationElement(&InformationElement::GSM),
+                packet_time(6)
+            )
+            .is_empty()
+        );
     }
-
     #[test]
-    fn other_failure_causes_are_ignored() {
-        assert!(run(AUTHENTICATION_FAILURE, &[CAUSE_CONGESTION]).is_empty());
+    fn reset_discards_unresolved_resync_and_response_alone_does_not_suppress() {
+        let mut a = AuthFailureAnalyzer::default();
+        input(&mut a, 92, &[21], 0);
+        input(&mut a, 83, &[4, 1, 2, 3, 4], 1);
+        assert!(a.synch.is_some());
+        a.reset_context();
+        assert!(a.finish().is_empty());
+        input(&mut a, 92, &[21], 2);
+        assert_eq!(a.tick(packet_time(7))[0].event_type, EventType::Low);
     }
-
     #[test]
-    fn authentication_reject_is_high() {
-        let events = run(AUTHENTICATION_REJECT, &[]);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].1.event_type, EventType::High);
-        assert!(events[0].1.message.contains("Reject"));
-    }
-
-    #[test]
-    fn unrelated_emm_message_is_ignored() {
-        // An Identity Request (type 85) is EMM but neither a failure nor a reject.
-        assert!(run(85, &[0x01]).is_empty());
-    }
-
-    #[test]
-    fn non_lte_information_element_is_ignored() {
-        // Exercises the outer `InformationElement::LTE(..)` guard: a non-LTE IE
-        // (here GSM) must be skipped rather than panic or match.
-        let mut analyzer = AuthFailureAnalyzer;
-        let events = collect_events(&mut analyzer, &[(InformationElement::GSM, packet_time(0))]);
-        assert!(events.is_empty());
+    fn recovery_requires_more_than_response() {
+        let mut a = AuthFailureAnalyzer::default();
+        input(&mut a, 92, &[21], 0);
+        // Real parser vector construction for the state transitions: a valid
+        // request is 1-byte KSI + RAND (16) + AUTN length (16) + AUTN (16).
+        let mut request = vec![1];
+        request.extend([0x11; 16]);
+        request.push(16);
+        request.extend([0x22; 16]);
+        input(&mut a, 82, &request, 1);
+        input(&mut a, 83, &[4, 1, 2, 3, 4], 2);
+        assert!(a.synch.is_some());
+        // A matching security command is required before Security Mode Complete.
+        assert!(input(&mut a, 93, &[0x33, 0, 2, 0xf0, 0x70, 0xc1], 3).is_empty());
+        assert!(a.security_command);
+        assert!(input(&mut a, 94, &[], 3).is_empty());
+        assert!(a.synch.is_none());
+        assert!(a.tick(packet_time(8)).is_empty());
+        assert_eq!(
+            input(&mut a, 84, &[], 9)[0].event_type,
+            EventType::Informational
+        );
     }
 }

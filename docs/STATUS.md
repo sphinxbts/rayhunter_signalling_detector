@@ -10,3 +10,21 @@
 - E: Independent LPP checks, scoped LPP incident ledger and response indications; successful fixes unknown, RRLP 2G input gate and donor reference replay, ML1 coverage warnings. Representative shared Harness replay; full donor/live evidence pending. E2 software complete. See [location-incidents-privacy.md](location-incidents-privacy.md).
 - F: F3 software controls and host tests complete; hardware and general management security remain open. Report v3 with original events, incident and packet reference, coverage API/UI, last emitted observations, and LPP/same-packet correlation. Opt-in redacted notifications, loopback-only opt-in raw downloads, opt-in raw WebDAV, rotation and soft limits; last valid non-triggering input, complete management authentication and physical retention/privacy validation remain pending. Default web bind remains 0.0.0.0.
 - G: Host and web tests; initial ARMv7 development cross-build passed. Latest development-profile ARMv7 daemon and static Linux x64 installer built and package tested. Full production build, soak, recovery and live validation remain pending.
+
+
+## Follow-on Orbic roadmap
+
+See [ORBIC-ROADMAP.md](ORBIC-ROADMAP.md) for the live LTE cell panel, security, detector changes, and hardware limitations. T-OR-115 and T-OR-116 are deferred; new experimental analyzers remain off by default.
+
+## M7350 internal-storage and selective Orbic phase 2
+
+- M7350 v8 no-SD installer software path and conservative internal-storage policy
+  implemented; physical upgrade and Telnet closure remain unverified.
+- T-OR-137 Measurements/Forensic capture profiles added. Measurements provides
+  signalling, idle ML1, RACH responses and protected EMM with no IP or MAC DL/UL.
+- T-OR-128 cause catalogue/overrides, T-OR-109 retry state and benign resync
+  suppression, T-OR-108/171 limited NAS phase/reattach/OTA header correlation.
+- Connected-mode RRC reports with confirmed MeasId carrier mapping; no native
+  connected ML1 decoding. Experimental cell-wide paging rate (off by default).
+- See [selective roadmap](ORBIC-ROADMAP.md) for exact limitations and
+  remaining active-SIM/hardware tests.

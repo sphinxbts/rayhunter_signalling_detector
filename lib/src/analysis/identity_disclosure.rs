@@ -1,214 +1,284 @@
-//! Flags the UE disclosing a permanent subscriber or device identity in the
-//! clear over NAS -- the other half of an IMSI-catcher's identification step.
-//!
-//! Upstream's `imsi_requested` analyzer watches the *request* side (the network
-//! sending an `Identity Request`, and the stateful request-without-auth
-//! sequence). This analyzer watches the *response* side: whether the UE
-//! actually surrendered a permanent identity, which is the disclosure that
-//! matters for the subscriber.
-//!
-//! - `Identity Response` carrying an **IMSI** (TS 24.301 5.4.4): the permanent
-//!   subscriber identity was sent in the clear. A legitimate network requests
-//!   the IMSI only when it has no valid GUTI/temporary identity for the UE;
-//!   an IMSI-catcher requests it precisely to identify the subscriber. Medium,
-//!   because the disclosure alone does not prove intent -- the stateful
-//!   `imsi_requested` analyzer judges the home-network/no-authentication
-//!   context that raises it to an attack signal.
-//! - `Identity Response` carrying an **IMEI/IMEISV**: the permanent *device*
-//!   identity. A network has almost no legitimate need to pull the IMEI through
-//!   the NAS identity procedure, so this is a stronger signal (High).
-//! - `Attach Request` whose EPS mobile identity is an **IMSI** rather than a
-//!   GUTI: the UE attached with its permanent identity. This is what a CSS
-//!   forces by rejecting an attach with an identity-wiping cause (see
-//!   `nas_reject`), but it is also how a UE with no valid GUTI attaches
-//!   legitimately, so it is Low on its own.
-//!
-//! Stateless: keys on the message and the identity *type* only. It never reads
-//! the identity digits -- per docs/ANALYZERS.md the decoded IMSI/IMEI value
-//! must never reach an `Event`, so the messages name the identity type alone.
-//! Off by default pending per-network calibration: a UE with no stored GUTI
-//! discloses its IMSI on a genuine first attach, and an inactive/unprovisioned
-//! SIM (which cannot complete authentication) can be made to re-disclose it.
-//!
-//! Scope: operates on the plain/decrypted NAS the Rayhunter DIAG pipeline
-//! delivers, matching `NASMessage::EMMMessage` directly, like the other NAS
-//! analyzers here.
-
-use std::borrow::Cow;
-
-use chrono::{DateTime, FixedOffset};
-use pycrate_rs::nas::NASMessage;
-use pycrate_rs::nas::emm::EMMMessage;
-use pycrate_rs::nas::mobile_identity::IdentityType;
-
-use super::analyzer::{Analyzer, Event, EventType};
+//! Context-aware device identity disclosure (Orbic T-OR-232/233).
+//! Adapted from doublegate/Orbic-Rayhunter patches 0085/0086.
+//! Correlate the decrypted NAS response with the short-lived UL RRC copy.
+//! Encrypted length-only correlation is evidence consistent with protection,
+//! not cryptographic proof. Missing copies are inconclusive, not High proof.
+use super::analyzer::{Analyzer, Event, EventType, HeuristicInput};
 use super::information_element::{InformationElement, LteInformationElement};
+use chrono::{DateTime, FixedOffset, TimeDelta};
+use pycrate_rs::nas::{NASMessage, emm::EMMMessage, mobile_identity::IdentityType};
+use std::borrow::Cow;
+use telcom_parser::lte_rrc;
 
-pub struct IdentityDisclosureAnalyzer;
-
-impl Analyzer for IdentityDisclosureAnalyzer {
-    fn get_name(&self) -> Cow<'_, str> {
-        Cow::from("Permanent identity disclosure")
-    }
-
-    fn get_description(&self) -> Cow<'_, str> {
-        Cow::from(
-            "Flags the UE disclosing a permanent identity over NAS: an Identity Response carrying \
-             the IMSI (Medium) or the IMEI/IMEISV device identity (High), or an Attach Request that \
-             uses the IMSI as its EPS mobile identity instead of a GUTI (Low). An IMSI-catcher \
-             requests the permanent identity to identify the subscriber; this analyzer confirms the \
-             UE surrendered it. It complements the request-side imsi_requested analyzer and keys on \
-             the message and identity type alone -- never the identity digits. A UE with no stored \
-             GUTI discloses its IMSI on a genuine first attach, so this is off by default pending \
-             per-network calibration.",
-        )
-    }
-
-    fn get_version(&self) -> u32 {
-        0
-    }
-
-    fn analyze_information_element(
-        &mut self,
-        ie: &InformationElement,
-        _packet_num: usize,
-        _timestamp: DateTime<FixedOffset>,
-    ) -> Option<Event> {
-        let InformationElement::LTE(lte) = ie else {
-            return None;
-        };
-        let LteInformationElement::NAS(NASMessage::EMMMessage(emm)) = lte.as_ref() else {
-            return None;
-        };
-        match emm {
-            EMMMessage::EMMIdentityResponse(resp) => match resp.id.inner.identity_type() {
-                IdentityType::Imsi => Some(Event {
-                    event_type: EventType::Medium,
-                    message: "Identity Response disclosed the IMSI (permanent subscriber identity)"
-                        .to_string(),
-                }),
-                IdentityType::Imei | IdentityType::Imeisv => Some(Event {
-                    event_type: EventType::High,
-                    message: "Identity Response disclosed the IMEI/IMEISV (permanent device \
-                              identity) -- a network rarely needs this via the NAS identity \
-                              procedure"
-                        .to_string(),
-                }),
-                _ => None,
-            },
-            EMMMessage::EMMAttachRequest(req) => {
-                if req.epsid.inner.identity_type() == IdentityType::Imsi {
-                    Some(Event {
-                        event_type: EventType::Low,
-                        message: "Attach Request used the IMSI as its EPS mobile identity instead \
-                                  of a GUTI"
-                            .to_string(),
-                    })
-                } else {
-                    None
-                }
-            }
-            _ => None,
+const MAX_WAIT: TimeDelta = TimeDelta::seconds(1);
+const MAX_WAIT_PACKETS: usize = 50;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeviceIdentity {
+    Imei = 2,
+    Imeisv = 3,
+}
+impl DeviceIdentity {
+    fn len(self) -> usize {
+        match self {
+            Self::Imei => 8,
+            Self::Imeisv => 9,
         }
+    }
+    fn is_response(self, nas: &[u8]) -> bool {
+        matches!(nas, [0x07, 0x56, len, identity @ ..] if usize::from(*len) == self.len() && identity.len() == self.len() && identity[0] & 7 == self as u8)
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SentAs {
+    Plain,
+    IntegrityOnly,
+    NullCiphered,
+    CipherHeader,
+}
+fn sent_as(nas: &[u8], identity: DeviceIdentity) -> Option<SentAs> {
+    if identity.is_response(nas) {
+        return Some(SentAs::Plain);
+    }
+    let (&first, inner) = (nas.first()?, nas.get(6..)?);
+    if first & 0x0f != 7 {
+        return None;
+    }
+    match first >> 4 {
+        1 if identity.is_response(inner) => Some(SentAs::IntegrityOnly),
+        2 if identity.is_response(inner) => Some(SentAs::NullCiphered),
+        2 if inner.len() == 3 + identity.len() => Some(SentAs::CipherHeader),
+        _ => None,
     }
 }
 
+fn uplink_nas(msg: &lte_rrc::UL_DCCH_Message) -> Option<&[u8]> {
+    use lte_rrc::{
+        UL_DCCH_MessageType as M, UL_DCCH_MessageType_c1 as C1,
+        ULInformationTransfer_r8_IEsDedicatedInfoType as Info,
+        ULInformationTransferCriticalExtensions as Ext,
+        ULInformationTransferCriticalExtensions_c1 as ExtC1,
+    };
+    let M::C1(C1::UlInformationTransfer(transfer)) = &msg.message else {
+        return None;
+    };
+    let Ext::C1(ExtC1::UlInformationTransfer_r8(ies)) = &transfer.critical_extensions else {
+        return None;
+    };
+    match &ies.dedicated_info_type {
+        Info::DedicatedInfoNAS(nas) => Some(&nas.0),
+        _ => None,
+    }
+}
+struct Pending {
+    identity: DeviceIdentity,
+    since: DateTime<FixedOffset>,
+    packets: usize,
+}
+#[derive(Default)]
+pub struct IdentityDisclosureAnalyzer {
+    pending: Option<Pending>,
+}
+
+fn device_event(sent: Option<SentAs>) -> Event {
+    let (event_type, reason) = match sent {
+        Some(SentAs::Plain) => (EventType::High, "matching uplink copy was plain"),
+        Some(SentAs::IntegrityOnly) => (
+            EventType::Medium,
+            "matching uplink copy was integrity-protected but readable",
+        ),
+        Some(SentAs::NullCiphered) => (
+            EventType::Medium,
+            "matching uplink copy was readable despite cipher header",
+        ),
+        Some(SentAs::CipherHeader) => (
+            EventType::Informational,
+            "nearby uplink copy has a compatible length and ciphering header; consistent with routine equipment check, not proof of encryption",
+        ),
+        None => (
+            EventType::Low,
+            "protection unknown: matching uplink copy not observed",
+        ),
+    };
+    Event {
+        event_type,
+        message: format!(
+            "Identity Response disclosed the IMEI/IMEISV (permanent device identity); {reason}"
+        ),
+    }
+}
+impl IdentityDisclosureAnalyzer {
+    fn events(&mut self, input: &HeuristicInput, timestamp: DateTime<FixedOffset>) -> Vec<Event> {
+        let mut out = Vec::new();
+        if let Some(p) = &mut self.pending {
+            p.packets += 1;
+            if p.packets > MAX_WAIT_PACKETS || timestamp < p.since || timestamp - p.since > MAX_WAIT
+            {
+                self.pending = None;
+                out.push(device_event(None));
+            }
+        }
+        let HeuristicInput::InformationElement(InformationElement::LTE(lte)) = input else {
+            return out;
+        };
+        match lte.as_ref() {
+            LteInformationElement::UlDcch(msg) => {
+                if let Some(p) = &self.pending
+                    && let Some(sent) = uplink_nas(msg).and_then(|nas| sent_as(nas, p.identity))
+                {
+                    self.pending = None;
+                    out.push(device_event(Some(sent)));
+                }
+            }
+            LteInformationElement::NAS(NASMessage::EMMMessage(emm)) => match emm {
+                EMMMessage::EMMIdentityResponse(resp) => match resp.id.inner.identity_type() {
+                    IdentityType::Imsi => out.push(Event {
+                        event_type: EventType::Medium,
+                        message:
+                            "Identity Response disclosed the IMSI (permanent subscriber identity)"
+                                .into(),
+                    }),
+                    id @ (IdentityType::Imei | IdentityType::Imeisv) => {
+                        if self.pending.take().is_some() {
+                            out.push(device_event(None));
+                        }
+                        self.pending = Some(Pending {
+                            identity: if id == IdentityType::Imei {
+                                DeviceIdentity::Imei
+                            } else {
+                                DeviceIdentity::Imeisv
+                            },
+                            since: timestamp,
+                            packets: 0,
+                        });
+                    }
+                    _ => {}
+                },
+                EMMMessage::EMMAttachRequest(req) => {
+                    if self.pending.take().is_some() {
+                        out.push(device_event(None));
+                    }
+                    if req.epsid.inner.identity_type() == IdentityType::Imsi {
+                        out.push(Event { event_type: EventType::Low, message: "Attach Request used the IMSI as its EPS mobile identity instead of a GUTI".into() });
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        out
+    }
+}
+impl Analyzer for IdentityDisclosureAnalyzer {
+    fn get_name(&self) -> Cow<'_, str> {
+        Cow::Borrowed("Permanent identity disclosure")
+    }
+    fn get_description(&self) -> Cow<'_, str> {
+        Cow::Borrowed(
+            "Identity-response observations; device identity severity follows observed uplink NAS protection. Missing or ambiguous evidence is inconclusive. Off by default pending field validation.",
+        )
+    }
+    fn get_version(&self) -> u32 {
+        2
+    }
+    fn analyze_information_element(
+        &mut self,
+        ie: &InformationElement,
+        _packet: usize,
+        timestamp: DateTime<FixedOffset>,
+    ) -> Option<Event> {
+        self.events(&HeuristicInput::InformationElement(ie), timestamp)
+            .into_iter()
+            .next()
+    }
+    fn analyze_events(
+        &mut self,
+        input: &HeuristicInput,
+        _: usize,
+        timestamp: DateTime<FixedOffset>,
+    ) -> Vec<Event> {
+        self.events(input, timestamp)
+    }
+    fn finish(&mut self) -> Vec<Event> {
+        self.pending
+            .take()
+            .map(|_| device_event(None))
+            .into_iter()
+            .collect()
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::test_util::{collect_events, emm_message, hex, packet_time};
-
-    // EMM message type identifiers (TS 24.301 table 9.8.1).
-    const ATTACH_REQUEST: u8 = 65;
-    const IDENTITY_RESPONSE: u8 = 86;
-
-    // Mobile-identity IE values for the Identity Response (the LV length byte is
-    // added by `id_response`). Synthetic test identities only (test PLMN 001/01).
-    const IMSI: &str = "0910101032547698"; // type 001, 15 digits
-    const IMEISV: &str = "3355140216325406f1"; // 24.008 type 011, IMEISV
-    const GUTI_IE: &str = "f600f11080010112345678"; // type 110, must not flag
-
-    // Fully synthetic Attach Request bodies (after the 07/41 header), built with
-    // only the mandatory IEs -- EPS mobile identity, UE network capability
-    // (`02 e0e0`), ESM message container (`0003` + 3 bytes). Both carry the test
-    // PLMN 001/01 and synthetic values (no real carrier PLMN, GUTI or TAC); each
-    // round-trips exactly through the reference Python pycrate. They differ only
-    // in the EPS mobile identity: a synthetic GUTI vs. the test IMSI.
-    const GUTI_ATTACH: &str = "020bf600f1108001011234567802e0e00003010203";
-    const IMSI_ATTACH: &str = "0208091010103254769802e0e00003010203";
-
-    /// An Identity Response (0x56) whose mobile identity is the LV `value`.
-    fn id_response(value_hex: &str) -> Vec<(usize, Event)> {
-        let v = hex(value_hex);
-        let mut body = vec![v.len() as u8];
-        body.extend_from_slice(&v);
-        let mut analyzer = IdentityDisclosureAnalyzer;
-        collect_events(
-            &mut analyzer,
-            &[(emm_message(IDENTITY_RESPONSE, &body), packet_time(0))],
-        )
+    use crate::analysis::test_util::{emm_message, hex, packet_time};
+    fn response() -> InformationElement {
+        let raw = hex("3355140216325406f1");
+        let mut body = vec![raw.len() as u8];
+        body.extend(raw);
+        emm_message(86, &body)
     }
-
-    fn attach_request(body_hex: &str) -> Vec<(usize, Event)> {
-        let mut analyzer = IdentityDisclosureAnalyzer;
-        collect_events(
-            &mut analyzer,
-            &[(emm_message(ATTACH_REQUEST, &hex(body_hex)), packet_time(0))],
-        )
-    }
-
     #[test]
-    fn identity_response_imsi_is_medium() {
-        let events = id_response(IMSI);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].1.event_type, EventType::Medium);
-        assert!(events[0].1.message.contains("IMSI"));
-        // never the digits
-        assert!(!events[0].1.message.contains("001010123456789"));
-    }
-
-    #[test]
-    fn identity_response_imeisv_is_high() {
-        let events = id_response(IMEISV);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].1.event_type, EventType::High);
-        assert!(events[0].1.message.contains("IMEI"));
-    }
-
-    #[test]
-    fn identity_response_guti_is_ignored() {
-        // A temporary identity in an Identity Response is not a disclosure.
-        assert!(id_response(GUTI_IE).is_empty());
-    }
-
-    #[test]
-    fn attach_request_with_imsi_is_low() {
-        let events = attach_request(IMSI_ATTACH);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].1.event_type, EventType::Low);
-        assert!(events[0].1.message.contains("IMSI"));
-    }
-
-    #[test]
-    fn attach_request_with_guti_is_ignored() {
-        // The common case: attaching with a GUTI must not flag.
-        assert!(attach_request(GUTI_ATTACH).is_empty());
-    }
-
-    #[test]
-    fn unrelated_emm_message_is_ignored() {
-        // An Authentication Reject (type 84) is EMM but not an identity message.
-        let mut analyzer = IdentityDisclosureAnalyzer;
-        assert!(
-            collect_events(&mut analyzer, &[(emm_message(84, &[]), packet_time(0))]).is_empty()
+    fn classify_plain_protected_null_and_cipher_header() {
+        let plain = hex("0756093355140216325406f1");
+        assert_eq!(sent_as(&plain, DeviceIdentity::Imeisv), Some(SentAs::Plain));
+        let mut protected = vec![0x17, 0, 0, 0, 0, 1];
+        protected.extend(&plain);
+        assert_eq!(
+            sent_as(&protected, DeviceIdentity::Imeisv),
+            Some(SentAs::IntegrityOnly)
         );
-    }
-
-    #[test]
-    fn non_lte_information_element_is_ignored() {
-        let mut analyzer = IdentityDisclosureAnalyzer;
-        assert!(
-            collect_events(&mut analyzer, &[(InformationElement::GSM, packet_time(0))]).is_empty()
+        protected[0] = 0x27;
+        assert_eq!(
+            sent_as(&protected, DeviceIdentity::Imeisv),
+            Some(SentAs::NullCiphered)
         );
+        protected[6..].fill(0xa5);
+        assert_eq!(
+            sent_as(&protected, DeviceIdentity::Imeisv),
+            Some(SentAs::CipherHeader)
+        );
+        assert_eq!(
+            device_event(Some(SentAs::CipherHeader)).event_type,
+            EventType::Informational
+        );
+        protected.pop();
+        assert_eq!(sent_as(&protected, DeviceIdentity::Imeisv), None);
+    }
+    #[test]
+    fn missing_copy_is_low_at_finish_only_once() {
+        let mut a = IdentityDisclosureAnalyzer::default();
+        assert!(
+            a.analyze_events(
+                &HeuristicInput::InformationElement(&response()),
+                1,
+                packet_time(0)
+            )
+            .is_empty()
+        );
+        let events = a.finish();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event_type, EventType::Low);
+        assert!(events[0].message.contains("unknown"));
+        assert!(a.finish().is_empty());
+    }
+    #[test]
+    fn expiry_does_not_drop_other_events() {
+        let mut a = IdentityDisclosureAnalyzer::default();
+        let _ = a.analyze_events(
+            &HeuristicInput::InformationElement(&response()),
+            1,
+            packet_time(0),
+        );
+        let raw = hex("0910101032547698");
+        let mut body = vec![raw.len() as u8];
+        body.extend(raw);
+        let imsi = emm_message(86, &body);
+        let events = a.analyze_events(
+            &HeuristicInput::InformationElement(&imsi),
+            2,
+            packet_time(2),
+        );
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].event_type, EventType::Low);
+        assert_eq!(events[1].event_type, EventType::Medium);
     }
 }

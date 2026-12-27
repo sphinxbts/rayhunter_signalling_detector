@@ -100,3 +100,53 @@ The prior web build is included in the newly cross-built daemon.
   cross compiler and remains unbuilt locally. No physical router accessed.
   Stock setup, port-trigger removal, post-reboot Telnet closure, WAN restriction,
   recording, recovery and rollback remain unverified.
+
+## Selective Orbic follow-on and live LTE cells
+
+Host test command (Rust 1.98.0, writable TMPDIR):
+`cargo test -p rayhunter -p rayhunter-check -p rayhunter-daemon --locked --offline`.
+Passed: 251 library, 1 supplementary library integration, 10 checker,
+98 daemon library and 99 daemon binary (overlapping modules), 2 HTTP smoke
+tests. This includes decoder bounds, live-cell freshness, keyed neighbour
+replacement, bounded storage, Basic Auth, config merge, additional events and
+new detector fixture tests. Web: `npm run check -w daemon/web` (0 errors,
+0 warnings), `npm run test -w daemon/web` (8 tests), `npm run build -w daemon/web`
+passed. The first combined test run used /tmp, which is unavailable in the
+execution sandbox; the successful run used an isolated writable TMPDIR. See
+[selective Orbic roadmap](ORBIC-ROADMAP.md). These are host and synthetic
+tests; active-SIM M7350 v8 validation, missing-SD storage calibration,
+Telnet closure, and a hardware soak are not established.
+
+
+ARMv7 development firmware cross-build (2026-12-27):
+`cargo build-daemon-firmware-devel --locked --offline` passed (5m 11s).
+Target `armv7-unknown-linux-musleabihf`: static ELF32, EABI5 hard-float,
+unstripped, 17,394,856 bytes; SHA-256
+`d5fc0c38adde85f98a758aeb346e6a504e767edf07b9118d0fb355fa13ccfa29`.
+This is a compilation gate, not verification of production TLS, a newly
+packaged Intel Mac installer, or actual M7350 deployment.
+
+## Phase 2 — no-SD M7350, targeted profiles, NAS state and connected RRC
+
+Date: 2026-12-27. Host software validation with Rust 1.98.0 and a writable
+TMPDIR, no live modem. `cargo test -p rayhunter -p rayhunter-check -p
+rayhunter-daemon --locked --offline`: library 253 tests, supplemental integration
+1, checker 10, daemon library 102, daemon binary 103 (overlap), HTTP smoke 2.
+`cargo test -p installer --features tplink-only --lib --locked --offline`:
+5 passed, including no-SD free-space parser/guard and startup-script tests.
+This exercises installer logic on Linux; no native Mac binary or device test.
+`npm run check -w daemon/web`: 0 errors/warnings; `npm run test -w daemon/web`:
+8 passed; frontend build passed. Additional regressions cover typed/opaque
+forensic log parsing, both orders of readable OTA reject correlation,
+ciphertext and truncated rejection, the donor benign #8 record, permanent-ID
+attach association, authentication retry/resync/recovery, PCCH baseline/reset,
+connected RRC reports and confirmed mapping, internal-storage guard and
+fail-closed policy. See [ORBIC-ROADMAP.md](ORBIC-ROADMAP.md).
+The new no-SD capacity policy and detector accuracy are not established on any
+physical router. Native connected ML1 and encrypted NAS matching are not
+implemented; the RRC and readable header paths are prototypes until capture validation.
+
+Final ARMv7 development build: `cargo build-daemon-firmware-devel --locked --offline`
+passed in 46.74s. Static ELF32 ARM EABI5 hard-float, unstripped 17,496,884 bytes,
+SHA-256 `69edc9d47ebff5ffd33a61d93f9bfe4be522612f741f6feca5e4ba6971721c4b`.
+This is not an Intel Mac installer package or physical device verification.

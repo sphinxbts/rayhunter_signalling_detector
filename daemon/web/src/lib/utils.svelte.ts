@@ -14,11 +14,18 @@ export interface AnalyzerConfig {
     no_nas_messages: boolean;
     nas_reject_identity: boolean;
     auth_failure: boolean;
+    abnormal_paging_rate: boolean;
+    nas_reject_cause_severity?: Record<string,string>;
     null_integrity: boolean;
     identity_disclosure: boolean;
     rat_downgrade: boolean;
     imsi_paging: boolean;
     rrc_null_integrity: boolean;
+    pre_security_ue_info: boolean;
+    propagation_fingerprint: boolean;
+    identity_exposure_ratio: boolean;
+    rach_timing_advance: boolean;
+    catcher_score: boolean;
     cell_consistency: boolean;
     lpp_location_request: boolean;
     lpp_location_tracking: boolean;
@@ -68,7 +75,8 @@ export enum ClockSyncMode {
 export interface Config {
     device: string;
     bind_address: string;
-    capture_profile: 'full' | 'signalling';
+    internal_storage_guard?: boolean;
+    capture_profile: 'full' | 'signalling' | 'measurements' | 'forensic';
     allow_raw_downloads: boolean;
     allow_external_notifications: boolean;
     allow_raw_uploads: boolean;

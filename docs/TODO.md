@@ -89,3 +89,23 @@
 **Completion rule** — Report software completion and hardware validation separately. The full detection objective remains open until both silent SMS and null paging have independent device-level evidence on the target configuration. If a required signal is absent, identify the missing field and affected transport in the handoff.
 
 **Per-milestone report** — Include completed task IDs, changed files, commit SHA, commands and results, evidence level, unresolved risks and next unblocked task.
+
+
+## Follow-on Orbic roadmap
+
+See [selective Orbic roadmap and live LTE cell UI](ORBIC-ROADMAP.md). T-OR-115 and T-OR-116 are explicitly deferred. This follow-on checklist is the source of truth for the next milestone.
+
+## Selective Orbic phase 2 (M7350 v8)
+
+- [x] Software no-SD installer preflight and internal-storage guard, existing
+  config retention, local UI/TCP23 post-reboot verification.
+- [x] T-OR-137 targeted profiles: Measurements and Forensic.
+- [x] T-OR-128 full named LTE reject catalogue with configurable severity.
+- [x] T-OR-109 bounded auth retry/recovery suppression.
+- [x] T-OR-108/171 limited identity-reattach and readable OTA header correlation;
+  no encrypted pairing or confirmed security state.
+- [x] Connected-mode RRC measurement reports and confirmed neighbour mapping.
+- [x] T-OR-136 cell-wide paging rate baseline, off by default; no target identity.
+- [ ] Physical M7350 no-SD and active SIM validation including connected RRC
+  report coverage, protected NAS log format, post-reboot root Telnet closure,
+  disk limits, recovery and soak. See [ORBIC-ROADMAP.md](ORBIC-ROADMAP.md).

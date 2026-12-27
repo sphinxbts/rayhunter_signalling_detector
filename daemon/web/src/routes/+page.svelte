@@ -24,8 +24,11 @@
     import UpdateNotice from '$lib/components/UpdateNotice.svelte';
     import Alert from '$lib/components/Alert.svelte';
     import NavItem from '$lib/components/NavItem.svelte';
+    import CellInfoView from '$lib/components/CellInfoView.svelte';
+    import { get_cell_info, type CellInfo } from '$lib/cellInfo';
     import NoDiagMessagesAlert from '$lib/components/NoDiagMessagesAlert.svelte';
 
+    let cell_info: CellInfo | null = $state(null);
     let manager: AnalysisManager = new AnalysisManager();
     let loaded = $state(false);
     let raw_exports = $state(false);
@@ -39,6 +42,23 @@
     let gps_data: GpsData | null = $state(null);
     let gps_mode: GpsMode = $state(GpsMode.Disabled);
     let update_status: UpdateStatus | null = $state(null);
+    $effect(() => {
+        let active = true;
+        let busy = false;
+        const refresh = async () => {
+            if (document.hidden || busy) return;
+            busy = true;
+            try {
+                const info = await get_cell_info();
+                if (active) cell_info = info;
+            } catch {
+                if (active) cell_info = null;
+            } finally { busy = false; }
+        };
+        void refresh();
+        const timer = setInterval(refresh, 2000);
+        return () => { active = false; clearInterval(timer); };
+    });
     $effect(() => {
         const interval = setInterval(async () => {
             try {
@@ -273,6 +293,7 @@
             {/if}
             <SystemStatsTable stats={system_stats!} {gps_data} {gps_mode} />
         </div>
+        <CellInfoView info={cell_info} />
         <div class="flex flex-col gap-2">
             <div class="flex flex-row gap-2">
                 <div class="text-xl flex-1">History</div>

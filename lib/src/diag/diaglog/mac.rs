@@ -213,6 +213,15 @@ pub mod rach {
         pub fn has_msg3(&self) -> bool {
             self.get_bitmask() & 0x04 > 0
         }
+
+        /// The attempt's result code: 0 when the random access succeeded.
+        pub fn rach_result(&self) -> u8 {
+            match self {
+                AttemptHeader::V2 { rach_result, .. } | AttemptHeader::V3 { rach_result, .. } => {
+                    *rach_result
+                }
+            }
+        }
     }
 }
 

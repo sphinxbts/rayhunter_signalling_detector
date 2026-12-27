@@ -164,9 +164,18 @@ fn log_to_gsmtap(value: LogBody) -> Result<Option<GsmtapMessage>, GsmtapParserEr
                 payload: packet.take_payload(),
             }))
         }
-        LogBody::Nas4GMessage { msg, direction, .. } => {
-            // currently we only handle "plain" (i.e. non-secure) NAS messages
-            let mut header = GsmtapHeader::new(GsmtapType::LteNas(LteNasSubtype::Plain));
+        LogBody::Nas4GMessage {
+            msg,
+            direction,
+            log_type,
+            ..
+        } => {
+            let subtype = if matches!(log_type, 0xb0ea | 0xb0eb) {
+                LteNasSubtype::Secure
+            } else {
+                LteNasSubtype::Plain
+            };
+            let mut header = GsmtapHeader::new(GsmtapType::LteNas(subtype));
             header.uplink = matches!(direction, Nas4GMessageDirection::Uplink);
             Ok(Some(GsmtapMessage {
                 header,
@@ -205,6 +214,7 @@ fn log_to_gsmtap(value: LogBody) -> Result<Option<GsmtapMessage>, GsmtapParserEr
                 payload: msg,
             }))
         }
+        LogBody::ForensicRadioOpaque { .. } => Ok(None),
         _ => {
             debug!("gsmtap_sink: ignoring unhandled log type: {value:?}");
             Ok(None)

@@ -28,3 +28,12 @@ pub mod lpp;
 pub mod null_paging;
 pub mod rrlp;
 pub mod silent_sms;
+
+pub mod identity_exposure_ratio;
+pub mod pre_security_ue_info;
+pub mod propagation_fingerprint;
+
+pub mod catcher_score;
+pub mod rach_timing_advance;
+
+pub mod paging_rate;

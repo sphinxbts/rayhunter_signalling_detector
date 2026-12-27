@@ -339,15 +339,19 @@
 
                 <div class="border-t border-gray-200 pt-4 mt-6 space-y-3">
                     <h3 class="text-lg font-semibold text-gray-800 mb-4">Storage Management</h3>
+                    {#if config.internal_storage_guard}<p class="text-sm text-orange-800">Internal flash safety policy active: measurements/signalling only, rotation at most 4 MiB, completed recordings target at most 24 MiB, retention at most 2 days. Recording pauses before the free-space reserve is exhausted; flagged files are preserved.</p>{/if}
                     <FormField id="capture_profile" label="Capture profile">
                         <select id="capture_profile" bind:value={config.capture_profile} class="form-control w-full">
-                            <option value="full">Full (includes user IP traffic and measurements)</option>
+                            <option value="full" disabled={config.internal_storage_guard}>Full (includes user IP traffic and measurements)</option>
+                            <option value="measurements">Measurements (signalling, LTE cells and RACH; no user IP)</option>
+                            <option value="forensic" disabled={config.internal_storage_guard}>Forensic (full plus extra security and radio logs; includes user IP)</option>
                             <option value="signalling">Signalling only (no user IP traffic or ML1)</option>
                         </select>
                     </FormField>
                     {#if config.capture_profile === 'signalling'}
-                        <p>ML1 evidence is unavailable under this profile. The existing SIB-only cell-consistency check can still run. ML1-to-cell correlation is not implemented.</p>
+                        <p>ML1 evidence is unavailable under this profile. The existing SIB-only cell-consistency check can still run. Connected-mode RRC reports can still be observed.</p>
                     {/if}
+                    <p>Capture profile changes require a daemon restart. Protected NAS copies are requested by Measurements and Forensic; delivery is not verified. Forensic-only extra radio logs are retained for replay, not interpreted.</p>
                     <p>RRLP (2G): unavailable until decodable GSM dedicated-channel evidence is observed. Actual M7350 capture coverage is unverified.</p>
                     <FormField id="rotate_recording_mb" label="Rotate at compressed QMDL size (MiB; 0 disables)">
                         <input id="rotate_recording_mb" type="number" min="0" bind:value={config.rotate_recording_mb} class="form-control w-full" />
@@ -392,94 +396,8 @@
                 </div>
 
                 <div class="border-t border-gray-200 pt-4 mt-6 space-y-3">
-                    <h3 class="text-lg font-semibold text-gray-800 mb-4">WebDAV Upload</h3>
-                    <CheckboxField id="allow_raw_uploads" label="Explicitly allow sensitive raw recordings to be uploaded"
-                        bind:checked={config.allow_raw_uploads} help="Off by default. Raw recordings are not redacted and may contain subscriber identifiers and other private data." />
-                    <p class="text-xs text-gray-500">
-                        Once a recording has been closed for at least the configured age, both the
-                        .qmdl and .ndjson files are uploaded in the background to the WebDAV server.
-                    </p>
-
-                    <ExpandableInput
-                        bind:value={config.webdav.url}
-                        checkboxId="webdav_enabled"
-                        inputId="webdav_url"
-                        label="Enable WebDAV upload"
-                        inputLabel="Server URL"
-                        inputPlaceholder="https://dav.example.com/rayhunter/"
-                        inputHelp="Files are uploaded via HTTP PUT under this base URL. No folders are created, and folders in this base URL are assumed to exist already."
-                    >
-                        <FormField
-                            id="webdav_username"
-                            label="Username"
-                            help="Optional. Leave blank for unauthenticated uploads."
-                        >
-                            <input
-                                id="webdav_username"
-                                type="text"
-                                bind:value={config.webdav.username}
-                                class="form-control w-full"
-                            />
-                        </FormField>
-
-                        <FormField
-                            id="webdav_password"
-                            label="Password"
-                            help="A password without a username will be rejected and the request will be sent unauthenticated."
-                        >
-                            <input
-                                id="webdav_password"
-                                type="password"
-                                bind:value={config.webdav.password}
-                                class="form-control w-full"
-                            />
-                        </FormField>
-
-                        <FormField id="webdav_upload_timeout_secs" label="Upload Timeout (seconds)">
-                            <input
-                                id="webdav_upload_timeout_secs"
-                                type="number"
-                                min="1"
-                                bind:value={config.webdav.upload_timeout_secs}
-                                class="form-control w-full"
-                            />
-                        </FormField>
-
-                        <FormField
-                            id="webdav_poll_interval_secs"
-                            label="Poll Interval (seconds)"
-                            help="How often the worker checks for new entries to upload."
-                        >
-                            <input
-                                id="webdav_poll_interval_secs"
-                                type="number"
-                                min="1"
-                                bind:value={config.webdav.poll_interval_secs}
-                                class="form-control w-full"
-                            />
-                        </FormField>
-
-                        <FormField
-                            id="webdav_min_age_secs"
-                            label="Minimum Age Before Upload (seconds)"
-                            help="How long a recording must be closed before it becomes eligible for upload."
-                        >
-                            <input
-                                id="webdav_min_age_secs"
-                                type="number"
-                                min="0"
-                                bind:value={config.webdav.min_age_secs}
-                                class="form-control w-full"
-                            />
-                        </FormField>
-
-                        <CheckboxField
-                            id="webdav_delete_on_upload"
-                            label="Delete on successful upload"
-                            bind:checked={config.webdav.delete_on_upload}
-                            help="When enabled, the local files are removed after a successful upload. Otherwise the manifest is just marked as uploaded."
-                        />
-                    </ExpandableInput>
+                    <h3 class="text-lg font-semibold text-gray-800 mb-2">WebDAV and API access</h3>
+                    <p class="text-sm text-gray-600">WebDAV destinations, raw-upload opt-in, API credentials and bind address are configured in the device configuration file, not through this form. HTTP Basic authentication is optional; use a trusted local network because HTTP does not encrypt credentials.</p>
                 </div>
 
                 {#if config.device === 'orbic' || config.device === 'moxee' || config.device === 'tmobile' || config.device === 'wingtech'}
@@ -651,6 +569,24 @@
                             label="RRC null integrity (experimental)"
                             bind:checked={config.analyzers.rrc_null_integrity}
                         />
+                        <CheckboxField
+                            id="pre_security_ue_info"
+                            label="Pre-security UEInformationRequest (experimental)"
+                            bind:checked={config.analyzers.pre_security_ue_info}
+                        />
+                        <CheckboxField
+                            id="propagation_fingerprint"
+                            label="Propagation fingerprint (experimental)"
+                            bind:checked={config.analyzers.propagation_fingerprint}
+                        />
+                        <CheckboxField
+                            id="identity_exposure_ratio"
+                            label="Identity-exposure ratio (experimental)"
+                            bind:checked={config.analyzers.identity_exposure_ratio}
+                        />
+                        <CheckboxField id="rach_timing_advance" label="RACH timing advance (experimental)" bind:checked={config.analyzers.rach_timing_advance} />
+                        <CheckboxField id="abnormal_paging_rate" label="Abnormal cell-wide paging frequency (experimental)" bind:checked={config.analyzers.abnormal_paging_rate} help="Count-only PCCH baseline; cannot identify targeted pages." />
+                        <CheckboxField id="catcher_score" label="Combined evidence score (experimental)" bind:checked={config.analyzers.catcher_score} />
                         <CheckboxField
                             id="cell_consistency"
                             label="Cell consistency (experimental)"

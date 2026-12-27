@@ -23,6 +23,7 @@ pub enum InformationElement {
     GSM,
     GsmSignalling(Box<GsmInformationElement>),
     Sms(super::silent_sms::SmsMetadata),
+    NasRejectWire(super::nas_reject::RejectWire),
     UMTS,
     // This element of the enum is substantially larger than the others,
     // so we box it to prevent the size of the enum (any variant) from blowing up.
@@ -98,6 +99,15 @@ impl TryFrom<&GsmtapMessage> for InformationElement {
                     }
                 };
                 Ok(InformationElement::LTE(Box::new(lte)))
+            }
+            GsmtapType::LteNas(LteNasSubtype::Secure) if !gsmtap_msg.header.uplink => {
+                // Never decode ciphertext as plaintext. Only a readable reject
+                // in a supported logged OTA envelope is useful to this detector.
+                super::nas_reject::RejectWire::decode(&gsmtap_msg.payload)
+                    .map(InformationElement::NasRejectWire)
+                    .ok_or(InformationElementError::UnsupportedGsmtapType(
+                        gsmtap_msg.header.gsmtap_type,
+                    ))
             }
             GsmtapType::LteNas(LteNasSubtype::Plain) => {
                 if !gsmtap_msg.header.uplink

@@ -46,7 +46,7 @@ pub enum LogBody {
     // * 0xb0e3: plain ESM NAS message (outgoing)
     // * 0xb0ec: plain EMM NAS message (incoming)
     // * 0xb0ed: plain EMM NAS message (outgoing)
-    #[deku(id_pat = "0xb0e2 | 0xb0e3 | 0xb0ec | 0xb0ed")]
+    #[deku(id_pat = "0xb0e2 | 0xb0e3 | 0xb0ec | 0xb0ed | 0xb0ea | 0xb0eb")]
     Nas4GMessage {
         #[deku(skip, default = "log_type")]
         log_type: u16,
@@ -69,6 +69,11 @@ pub enum LogBody {
     #[deku(id = "0x713a")]
     UmtsNasOtaMessage {
         is_uplink: u8,
+        // A device-supplied u32: the message cannot be longer than this log's
+        // body less `is_uplink` and `length` (5 bytes), and deku reserves
+        // `count` before reading, so a garbled length would otherwise ask for
+        // up to 4 GiB ("capacity overflow" on 32-bit).
+        #[deku(assert = "*length <= u32::from(hdr_len.saturating_sub(5))")]
         length: u32,
         #[deku(count = "length")]
         msg: Vec<u8>,
@@ -94,6 +99,16 @@ pub enum LogBody {
     LteMacUl { packet: mac::Packet },
     #[deku(id = "0xb114")]
     LteLl1ServingCellTiming { data: ll1::ServingCellTiming },
+    // Requested only by Forensic. Keep known opaque records distinguishable
+    // from malformed signaling; they must not reset session state or be
+    // interpreted as measurements, and raw bytes stay in the QMDL.
+    #[deku(id_pat = "0xb0c1 | 0xb0c2 | 0xb061 | 0xb167 | 0xb168")]
+    ForensicRadioOpaque {
+        #[deku(skip, default = "log_type")]
+        log_type: u16,
+        #[deku(count = "hdr_len")]
+        msg: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, DekuRead, DekuWrite)]
@@ -103,9 +118,9 @@ pub enum Nas4GMessageDirection {
     // * 0xb0e3: plain ESM NAS message (outgoing)
     // * 0xb0ec: plain EMM NAS message (incoming)
     // * 0xb0ed: plain EMM NAS message (outgoing)
-    #[deku(id_pat = "0xb0e2 | 0xb0ec")]
+    #[deku(id_pat = "0xb0e2 | 0xb0ec | 0xb0ea")]
     Downlink,
-    #[deku(id_pat = "0xb0e3 | 0xb0ed")]
+    #[deku(id_pat = "0xb0e3 | 0xb0ed | 0xb0eb")]
     Uplink,
 }
 
@@ -466,6 +481,22 @@ pub(crate) mod test {
             result[1],
             Err(DiagParsingError::HdlcDecapsulationError(_, _))
         ));
+    }
+
+    #[test]
+    fn known_forensic_only_radio_records_remain_opaque() {
+        use std::io::Cursor;
+        for code in [0xb0c1, 0xb0c2, 0xb061, 0xb167, 0xb168] {
+            let mut reader = deku::reader::Reader::new(Cursor::new([1u8, 2, 3]));
+            let result = LogBody::from_reader_with_ctx(&mut reader, (code, 3)).unwrap();
+            assert_eq!(
+                result,
+                LogBody::ForensicRadioOpaque {
+                    log_type: code,
+                    msg: vec![1, 2, 3]
+                }
+            );
+        }
     }
 
     #[test]

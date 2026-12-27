@@ -90,6 +90,15 @@ impl LteRrcOtaPacket {
         }
     }
 
+    pub fn get_physical_cell_id(&self) -> u16 {
+        match self {
+            Self::V0 { phy_cell_id, .. }
+            | Self::V5 { phy_cell_id, .. }
+            | Self::V8 { phy_cell_id, .. }
+            | Self::V25 { phy_cell_id, .. } => *phy_cell_id,
+        }
+    }
+
     pub fn get_earfcn(&self) -> u32 {
         match self {
             LteRrcOtaPacket::V0 { earfcn, .. } => *earfcn as u32,

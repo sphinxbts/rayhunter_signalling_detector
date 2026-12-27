@@ -4,6 +4,9 @@
 //! Compiled only under `cfg(test)`; the per-analyzer vector builders grow here
 //! as analyzers land.
 
+pub(crate) const REAL_SYSTEM_INFORMATION: &str =
+    "00025b30542fdb28c44605a28158000c032073bd156124000c026dd096af81c6892003c00310030000";
+
 use chrono::{DateTime, FixedOffset, TimeDelta};
 use deku::DekuReader;
 
@@ -52,6 +55,10 @@ pub(crate) fn hex(s: &str) -> Vec<u8> {
 /// within a test without depending on the wall clock.
 pub(crate) fn packet_time(seconds: i64) -> DateTime<FixedOffset> {
     DateTime::parse_from_rfc3339("2025-01-01T00:00:00+00:00").unwrap() + TimeDelta::seconds(seconds)
+}
+
+pub(crate) fn packet_time_ms(ms: i64) -> DateTime<FixedOffset> {
+    packet_time(0) + chrono::TimeDelta::milliseconds(ms)
 }
 
 /// Build a plain (unciphered) LTE NAS [`InformationElement`] from a raw NAS
@@ -171,8 +178,7 @@ mod tests {
     // Real PCCH paging always carries an S-TMSI/M-TMSI, so a paging vector is not
     // committed here; the IMSI-paging analyzer (T-OR-056) builds its own synthetic
     // paging via `lte_rrc(LteRrcSubtype::PCCH, ..)` with a test identity.
-    const REAL_SYSTEM_INFORMATION: &str =
-        "00025b30542fdb28c44605a28158000c032073bd156124000c026dd096af81c6892003c00310030000";
+
     const REAL_DL_INFORMATION_TRANSFER: &str = "0a00183a2040074408";
 
     fn lte_variant(b: &LteInformationElement) -> &'static str {

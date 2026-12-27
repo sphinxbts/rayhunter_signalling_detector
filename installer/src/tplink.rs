@@ -21,6 +21,7 @@ use tokio::time::sleep;
 use crate::InstallTpLink;
 use crate::connection::{TelnetConnection, install_config, setup_data_directory};
 use crate::output::println;
+use crate::util::telnet_send_command_with_output;
 use crate::util::{interactive_shell, telnet_send_command, telnet_send_file};
 
 type HttpProxyClient = hyper_util::client::legacy::Client<HttpConnector, Body>;
@@ -38,6 +39,13 @@ pub async fn main_tplink(
     if !std::io::stdin().is_terminal() {
         anyhow::bail!(
             "Run the TP-Link installer interactively in a terminal; cleanup confirmation is required."
+        );
+    }
+    if skip_sdcard
+        && (!sdcard_path.is_empty() || data_dir.as_deref().is_some_and(|d| d != INTERNAL_DATA_DIR))
+    {
+        anyhow::bail!(
+            "--skip-sdcard uses /cache/rayhunter-data only; do not combine it with SD mount or custom data paths."
         );
     }
     println!(
@@ -166,10 +174,16 @@ async fn tplink_run_install(
     println!("Connecting via telnet to {admin_ip}");
     let addr = SocketAddr::from_str(&format!("{admin_ip}:23")).unwrap();
 
+    // An explicit no-SD installation never probes or mounts an SD card. Before
+    // replacing files, check the real internal filesystem and preserve old data.
+    if skip_sdcard {
+        preflight_internal_storage(addr, crate::get_file!("FILE_RAYHUNTER_DAEMON").len() as u64)
+            .await?;
+    }
     let data_dir = if let Some(dir) = cli_data_dir {
         dir
     } else if skip_sdcard {
-        "/cache/rayhunter-data".to_owned()
+        INTERNAL_DATA_DIR.to_owned()
     } else {
         if sdcard_path.is_empty() {
             let try_paths = [
@@ -194,10 +208,10 @@ async fn tplink_run_install(
                 // If we get here, it's likely the installer was never tested for this hardware
                 // version.
                 anyhow::bail!(
-                    "Unable to determine sdcard path. This is a bug. Please file an issue with your hardware version.\n\n\
-                    The installer has tried to find an empty folder to mount to on these paths: {try_paths:?}\n\
-                    ...but none of them exist.\n\n\
-                    At this point, you may 'telnet {admin_ip}' and poke around in the device to figure out what went wrong yourself."
+                    "No SD-card mount directory was found on {try_paths:?}.\n\
+                    If this M7350 has no microSD card, run the installer with the explicit --skip-sdcard option (limited internal storage).\n\
+                    If an SD card is installed, confirm firmware and mount support before retrying.\n\
+                    Do not continue with a persistent root Telnet service; complete the cleanup instructions above."
                 );
             }
         }
@@ -221,8 +235,18 @@ async fn tplink_run_install(
         sdcard_path
     };
 
+    if skip_sdcard {
+        // Stop any existing daemon even when the symlink already points to cache.
+        // No active recording may be moved or overwritten.
+        telnet_send_command(addr,
+            "if [ -x /etc/init.d/rayhunter_daemon ]; then /etc/init.d/rayhunter_daemon stop >/dev/null 2>&1 || true; fi; sleep 2; command -v pidof >/dev/null 2>&1 && ! pidof rayhunter-daemon >/dev/null 2>&1 && { test ! -f /tmp/rayhunter.pid || ! kill -0 $(cat /tmp/rayhunter.pid) 2>/dev/null; }",
+            "exit code 0", true).await.context("Could not stop the existing daemon; no files replaced")?;
+    }
     let mut conn = TelnetConnection::new(addr, true);
     setup_data_directory(&mut conn, &data_dir).await?;
+    if skip_sdcard {
+        telnet_send_command(addr, "test -L /data/rayhunter && test \"$(readlink /data/rayhunter)\" = /cache/rayhunter-data && test -d /cache/rayhunter-data && test -w /cache/rayhunter-data && test ! -L /cache/rayhunter-data/qmdl", "exit code 0", true).await.context("Could not verify internal installation directory; no binary replaced")?;
+    }
 
     install_config(&mut conn, "tplink", reset_config).await?;
 
@@ -293,9 +317,13 @@ async fn tplink_run_install(
         "Rebooting device. After reboot, verify Rayhunter starts at http://{admin_ip}:8080, TCP/23 is closed and management is restricted to trusted local access. A successful install is not a security certification."
     );
 
-    telnet_send_command(addr, "reboot", "exit code 0", true).await?;
-
-    Ok(())
+    // Reboot can close the shell before its completion marker is written.
+    let _ = tokio::time::timeout(
+        Duration::from_secs(15),
+        telnet_send_command(addr, "reboot", "exit code 0", true),
+    )
+    .await;
+    verify_reboot(&admin_ip).await
 }
 
 #[derive(Clone)]
@@ -445,6 +473,110 @@ async fn tplink_launch_telnet_v5(admin_ip: &str) -> Result<(), Error> {
     Ok(())
 }
 
+const INTERNAL_DATA_DIR: &str = "/cache/rayhunter-data";
+const INTERNAL_RESERVE_KIB: u64 = 32 * 1024;
+
+/// BusyBox df -Pk: parse the available 1-KiB blocks only for the requested
+/// filesystem. Reject missing, wrapped or ambiguous output rather than guess.
+fn available_kib(output: &str) -> Option<u64> {
+    let mut values = output.lines().filter_map(|line| {
+        let f: Vec<_> = line.split_whitespace().collect();
+        if f.len() != 6
+            || !f[4].ends_with('%')
+            || !f[5].starts_with('/')
+            || matches!(f[0], "tmpfs" | "ramfs" | "devtmpfs" | "rootfs")
+        {
+            return None;
+        }
+        f[3].parse::<u64>().ok()
+    });
+    let first = values.next()?;
+    if values.next().is_some() {
+        None
+    } else {
+        Some(first)
+    }
+}
+fn enough_internal_space(available: u64, payload: u64, migration_kib: u64) -> bool {
+    available
+        >= payload
+            .div_ceil(1024)
+            .saturating_add(migration_kib)
+            .saturating_add(INTERNAL_RESERVE_KIB)
+}
+async fn preflight_internal_storage(addr: SocketAddr, payload: u64) -> Result<(), Error> {
+    // Reject an existing symlink to another location instead of unlinking it.
+    // A real old installation directory can be migrated by the shared installer.
+    telnet_send_command(addr,
+        "test -d /cache && test -w /cache && test ! -L /cache/rayhunter-data && { test ! -L /data/rayhunter || { test \"$(readlink /data/rayhunter)\" = /cache/rayhunter-data && test -d /cache/rayhunter-data; }; } && { test ! -d /cache/rayhunter-data || test -L /data/rayhunter || test ! -e /data/rayhunter; }",
+        "exit code 0", true).await.context("Internal storage or existing installation layout is not safe to migrate. Back up existing recordings/config and resolve the layout before retrying.")?;
+    let df = telnet_send_command_with_output(addr, "df -Pk /cache", true, Duration::from_secs(10))
+        .await?;
+    let free =
+        available_kib(&df).context("Cannot verify free space on /cache; no files replaced")?;
+    let du = telnet_send_command_with_output(addr,
+        "if [ -d /data/rayhunter ] && [ ! -L /data/rayhunter ]; then du -sk /data/rayhunter; else echo 0; fi",
+        true, Duration::from_secs(15)).await?;
+    let migration = du
+        .lines()
+        .find_map(|l| l.split_whitespace().next()?.parse::<u64>().ok())
+        .context("Cannot verify existing installation size; no files replaced")?;
+    if !enough_internal_space(free, payload, migration) {
+        anyhow::bail!(
+            "Internal storage has {} MiB free; need space for a verified transfer, existing data migration and a 32 MiB reserve. Back up and free space before retrying.",
+            free / 1024
+        );
+    }
+    println!(
+        "Internal storage preflight passed ({} MiB free). No SD mount will be attempted.",
+        free / 1024
+    );
+    Ok(())
+}
+
+async fn verify_reboot(admin_ip: &str) -> Result<(), Error> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()?;
+    let addr: SocketAddr = format!("{admin_ip}:23").parse()?;
+    // Allow the old daemon to stop. Require the local UI to return and two
+    // consecutive explicit connection refusals; a timeout is NOT proof.
+    sleep(Duration::from_secs(10)).await;
+    let mut refused = 0;
+    for _ in 0..30 {
+        let ready = client
+            .get(format!("http://{admin_ip}:8080/api/cell-info"))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success() || r.status() == StatusCode::UNAUTHORIZED);
+        if ready {
+            match tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(addr))
+                .await
+            {
+                Ok(Ok(_)) => anyhow::bail!(
+                    "Rayhunter UI reachable but TCP/23 is OPEN. Remove the legacy root trigger and reboot before use."
+                ),
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    refused += 1;
+                    if refused >= 2 {
+                        println!(
+                            "Rayhunter UI reachable and TCP/23 refused twice. Verify local management isolation."
+                        );
+                        return Ok(());
+                    }
+                }
+                _ => refused = 0,
+            }
+        } else {
+            refused = 0;
+        }
+        sleep(Duration::from_secs(3)).await;
+    }
+    anyhow::bail!(
+        "Post-reboot UI / closed TCP/23 verification inconclusive. Reconnect to the hotspot and check both manually; do not treat installation as verified."
+    )
+}
+
 fn get_rayhunter_daemon(sdcard_path: Option<&str>) -> String {
     // Even though TP-Link eventually auto-mounts the SD card, it sometimes does so too late. And
     // changing the order in which daemons are started up seems to not work reliably.
@@ -455,9 +587,14 @@ fn get_rayhunter_daemon(sdcard_path: Option<&str>) -> String {
         Some(path) => {
             format!("(mount /dev/mmcblk0p1 {path} || true) 2>&1 | tee /tmp/rayhunter-mount.log")
         }
-        None => String::new(),
+        None => "export RAYHUNTER_INTERNAL_STORAGE=1".to_owned(),
     };
-    crate::RAYHUNTER_DAEMON_INIT.replace("#RAYHUNTER-PRESTART", &prestart)
+    let script = crate::RAYHUNTER_DAEMON_INIT.replace("#RAYHUNTER-PRESTART", &prestart);
+    if sdcard_path.is_none() {
+        script.replace("RUST_LOG=info", "RUST_LOG=warn")
+    } else {
+        script
+    }
 }
 
 /// Root the TP-Link device and open an interactive shell
@@ -474,4 +611,19 @@ fn test_get_rayhunter_daemon() {
     let s = get_rayhunter_daemon(None);
     assert!(!s.contains("mmcblk0p1"));
     assert!(!s.contains("#RAYHUNTER-PRESTART"));
+}
+
+#[test]
+fn internal_storage_preflight_bounds_and_init() {
+    assert_eq!(
+        available_kib(
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/cache 120000 20000 100000 17% /cache\n"
+        ),
+        Some(100000)
+    );
+    assert_eq!(available_kib("garbage"), None);
+    assert!(!enough_internal_space(32768, 1, 0));
+    assert!(enough_internal_space(50000, 8 * 1024 * 1024, 1000));
+    assert!(!enough_internal_space(50000, 8 * 1024 * 1024, 15000));
+    assert!(get_rayhunter_daemon(None).contains("RAYHUNTER_INTERNAL_STORAGE=1"));
 }
