@@ -18,6 +18,8 @@ Rayhunter records signalling from the hotspot's own cellular modem and looks for
 
 The hotspot cannot inspect the cellular signalling of a phone connected to it over Wi-Fi. An alert is a reason to look at a recording more closely; it does not establish that an IMSI catcher is present.
 
+**[Public research and development roadmap](ROADMAP.md):** planned laboratory validation with Ettus USRP-based RAN equipment, controlled silent-SMS tests and simulated SS7/MAP location-query events, plus release and regression milestones.
+
 ## What Rayhunter actually captures
 
 [![Capture scope diagram: the M7350's own modem provides diagnostic logs for LTE signalling, cell measurements, observed security negotiations and profile-dependent user IP traffic. Rayhunter records, decodes and displays that evidence; other phones' cellular signalling and SS7 core traffic are outside its scope.](assets/branding/capture-scope.svg)](assets/branding/capture-scope.svg)
