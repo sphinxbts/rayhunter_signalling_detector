@@ -1,6 +1,6 @@
 # Rayhunter Signalling Detector
 
-![Illustration of a TP-Link M7350-style hotspot observing cellular signalling from surrounding LTE towers, with one highlighted for review.](assets/branding/banner-1500x500.webp)
+![Conceptual illustration of a portable IMSI catcher in a rugged equipment case and a TP-Link M7350-style hotspot monitoring its own cellular signalling; conventional cell towers in the background.](assets/branding/banner-imsi-catcher-1500x500.webp)
 
 [![Development release](https://img.shields.io/github/v/release/sphinxbts/rayhunter_signalling_detector?include_prereleases&label=development%20release&color=3fb950)](https://github.com/sphinxbts/rayhunter_signalling_detector/releases)
 [![M7350 Intel macOS package](https://github.com/sphinxbts/rayhunter_signalling_detector/actions/workflows/m7350-macos-intel.yml/badge.svg?branch=main)](https://github.com/sphinxbts/rayhunter_signalling_detector/actions/workflows/m7350-macos-intel.yml)
