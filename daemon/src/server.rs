@@ -4,8 +4,8 @@ use async_zip::ZipEntryBuilder;
 use async_zip::tokio::write::ZipFileWriter;
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Path, connect_info::Connected};
 use axum::extract::State;
+use axum::extract::{ConnectInfo, Path, connect_info::Connected};
 use axum::http::header::{self, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -244,7 +244,9 @@ impl ConnectionInfo {
 fn raw_export_allowed(config: &Config, connection: ConnectionInfo, headers: &HeaderMap) -> bool {
     (config.raw_downloads_allowed()
         && connection.peer.ip().is_loopback()
-        && connection.local.is_some_and(|local| local.ip().is_loopback()))
+        && connection
+            .local
+            .is_some_and(|local| local.ip().is_loopback()))
         || (config.allow_lan_raw_downloads
             && config.device == rayhunter::Device::Tplink
             && connection.is_tplink_lan_request(headers))
@@ -1200,15 +1202,14 @@ mod tests {
             },
             ..Config::default()
         };
-        let (status, _body) =
-            set_config(
-                State(state),
-                ConnectInfo(test_loopback_connection()),
-                HeaderMap::new(),
-                Json(serde_json::to_value(malicious).unwrap()),
-            )
-            .await
-            .unwrap();
+        let (status, _body) = set_config(
+            State(state),
+            ConnectInfo(test_loopback_connection()),
+            HeaderMap::new(),
+            Json(serde_json::to_value(malicious).unwrap()),
+        )
+        .await
+        .unwrap();
         assert_eq!(status, StatusCode::ACCEPTED);
 
         // The persisted config must NOT have auth enabled.
@@ -1536,10 +1537,16 @@ mod tests {
                 &headers,
             ));
         }
-        headers.insert(header::HOST, HeaderValue::from_static("untrusted.example:8080"));
+        headers.insert(
+            header::HOST,
+            HeaderValue::from_static("untrusted.example:8080"),
+        );
         assert!(!raw_export_allowed(&cfg, direct, &headers));
         headers.insert(header::HOST, HeaderValue::from_static("192.168.0.1:8080"));
-        headers.insert(header::ORIGIN, HeaderValue::from_static("http://untrusted.example"));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://untrusted.example"),
+        );
         assert!(!raw_export_allowed(&cfg, direct, &headers));
         headers.remove(header::ORIGIN);
         cfg.device = rayhunter::Device::Orbic;

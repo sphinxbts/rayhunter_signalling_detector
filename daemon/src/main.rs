@@ -135,9 +135,9 @@ async fn run_server(
             listener,
             app.into_make_service_with_connect_info::<crate::server::ConnectionInfo>(),
         )
-            .with_graceful_shutdown(shutdown_token.cancelled_owned())
-            .await
-            .unwrap();
+        .with_graceful_shutdown(shutdown_token.cancelled_owned())
+        .await
+        .unwrap();
     })
 }
 
