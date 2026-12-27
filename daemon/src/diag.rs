@@ -176,6 +176,12 @@ impl DiagTask {
             DiskSpaceCheck::Ok(mb) => {
                 info!("Starting recording with {}MB disk space available", mb);
             }
+            DiskSpaceCheck::Failed if crate::config::internal_storage_mode() => {
+                return Err(RecordingStoreError::InsufficientDiskSpace(
+                    0,
+                    self.min_space_to_start_mb,
+                ));
+            }
             DiskSpaceCheck::Failed => {}
         }
 
@@ -399,6 +405,14 @@ impl DiagTask {
                         self.stop(qmdl_store, Some(reason)).await;
                         return;
                     }
+                    DiskSpaceCheck::Failed if crate::config::internal_storage_mode() => {
+                        self.stop(
+                            qmdl_store,
+                            Some("Cannot verify free internal storage; recording stopped".into()),
+                        )
+                        .await;
+                        return;
+                    }
                     DiskSpaceCheck::Warning(mb) if !self.low_space_warned => {
                         self.low_space_warned = true;
                         warn!("Disk space low: {}MB remaining", mb);
@@ -457,7 +471,11 @@ impl DiagTask {
             {
                 let mut tracker = self.cell_tracker.write().await;
                 let mut max_ts = None;
-                for message in container.messages().into_iter().flatten() {
+                for result in container.messages() {
+                    let Ok(message) = result else {
+                        tracker.invalidate_after_gap();
+                        continue;
+                    };
                     tracker.observe(&message);
                     if let Message::Log { timestamp, .. } = message {
                         let ts = timestamp.to_datetime().timestamp();

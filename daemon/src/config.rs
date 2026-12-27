@@ -62,6 +62,10 @@ pub enum CaptureProfile {
     /// sensitive. `signaling` is accepted as an alias for the single-l spelling.
     #[serde(alias = "signaling")]
     Signalling,
+    /// Signalling, ML1, RACH response and protected EMM; no user IP or MAC DL/UL.
+    Measurements,
+    /// Full plus targeted forensic records; includes user IP. Opt-in.
+    Forensic,
 }
 
 impl CaptureProfile {
@@ -70,6 +74,8 @@ impl CaptureProfile {
         match self {
             CaptureProfile::Full => &rayhunter::diag_device::LOG_CODES_FOR_RAW_PACKET_LOGGING,
             CaptureProfile::Signalling => &rayhunter::diag_device::LOG_CODES_SIGNALLING_ONLY,
+            CaptureProfile::Measurements => &rayhunter::diag_device::LOG_CODES_MEASUREMENTS,
+            CaptureProfile::Forensic => &rayhunter::diag_device::LOG_CODES_FORENSIC,
         }
     }
 }
@@ -157,6 +163,9 @@ pub struct Config {
     /// diag device is configured at daemon start, so a change takes effect on
     /// the next daemon restart.
     pub capture_profile: CaptureProfile,
+    /// Effective no-SD policy, set only by the installer-created init script.
+    #[serde(skip_deserializing)]
+    pub internal_storage_guard: bool,
     /// Minimum disk space required to start a recording
     pub min_space_to_start_recording_mb: u64,
     /// Minimum disk space required to continue a recording
@@ -390,6 +399,7 @@ impl Default for Config {
             key_input_mode: KeyInputMode::Disabled,
             analyzers: AnalyzerConfig::default(),
             capture_profile: CaptureProfile::default(),
+            internal_storage_guard: false,
             ntfy_url: None,
             ntfy_headers: false,
             ntfy_auth: None,
@@ -517,6 +527,42 @@ fn describe_toml_error(e: &toml::de::Error, src: &str) -> String {
     }
 }
 
+/// The no-SD init script activates this guard for new and legacy configs.
+pub fn internal_storage_mode() -> bool {
+    std::env::var("RAYHUNTER_INTERNAL_STORAGE").as_deref() == Ok("1")
+}
+pub fn apply_internal_storage_limits(config: &mut Config) {
+    config.internal_storage_guard = true;
+    config.device = Device::Tplink;
+    config.qmdl_store_path = "/data/rayhunter/qmdl".into();
+    // Permit the smaller signalling profile, otherwise constrain to measurements.
+    if matches!(
+        config.capture_profile,
+        CaptureProfile::Full | CaptureProfile::Forensic
+    ) {
+        config.capture_profile = CaptureProfile::Measurements;
+    }
+    config.rotate_recording_mb = if config.rotate_recording_mb == 0 {
+        4
+    } else {
+        config.rotate_recording_mb.min(4)
+    };
+    config.max_recording_store_size_mb = if config.max_recording_store_size_mb == 0 {
+        24
+    } else {
+        config.max_recording_store_size_mb.min(24)
+    };
+    config.max_recording_age_days = if config.max_recording_age_days == 0 {
+        2
+    } else {
+        config.max_recording_age_days.min(2)
+    };
+    config.min_space_to_continue_recording_mb = config.min_space_to_continue_recording_mb.max(16);
+    config.min_space_to_start_recording_mb = config
+        .min_space_to_start_recording_mb
+        .max(24)
+        .max(config.min_space_to_continue_recording_mb);
+}
 pub async fn parse_config<P>(path: P) -> Result<Config, RayhunterError>
 where
     P: AsRef<std::path::Path>,
@@ -544,6 +590,9 @@ where
         config.wifi_security = None;
     }
     config.wifi_password = None;
+    if internal_storage_mode() {
+        apply_internal_storage_limits(&mut config);
+    }
 
     Ok(config)
 }
@@ -587,11 +636,81 @@ mod tests {
         );
     }
     #[test]
+    fn no_sd_guard_clamps_defaults_and_disabled_caps() {
+        let mut c = Config::default();
+        c.rotate_recording_mb = 0;
+        c.max_recording_store_size_mb = 0;
+        c.max_recording_age_days = 0;
+        c.capture_profile = CaptureProfile::Forensic;
+        apply_internal_storage_limits(&mut c);
+        assert_eq!(c.capture_profile, CaptureProfile::Measurements);
+        assert_eq!(
+            (
+                c.rotate_recording_mb,
+                c.max_recording_store_size_mb,
+                c.max_recording_age_days
+            ),
+            (4, 24, 2)
+        );
+        assert_eq!(
+            (
+                c.min_space_to_start_recording_mb,
+                c.min_space_to_continue_recording_mb
+            ),
+            (24, 16)
+        );
+        c.capture_profile = CaptureProfile::Signalling;
+        c.rotate_recording_mb = 2;
+        apply_internal_storage_limits(&mut c);
+        assert_eq!(c.capture_profile, CaptureProfile::Signalling);
+        assert_eq!(c.rotate_recording_mb, 2);
+    }
+    #[test]
     fn capture_profile_defaults_to_full() {
         assert_eq!(CaptureProfile::default(), CaptureProfile::Full);
         assert_eq!(Config::default().capture_profile, CaptureProfile::Full);
     }
 
+    #[test]
+    fn targeted_profiles_have_expected_codes() {
+        let full: HashSet<_> = CaptureProfile::Full.log_codes().iter().copied().collect();
+        let forensic: HashSet<_> = CaptureProfile::Forensic
+            .log_codes()
+            .iter()
+            .copied()
+            .collect();
+        let measurements: HashSet<_> = CaptureProfile::Measurements
+            .log_codes()
+            .iter()
+            .copied()
+            .collect();
+        let sig: HashSet<_> = CaptureProfile::Signalling
+            .log_codes()
+            .iter()
+            .copied()
+            .collect();
+        assert_eq!(
+            forensic.difference(&full).copied().collect::<HashSet<_>>(),
+            [0xb0ea, 0xb0eb, 0xb0c1, 0xb0c2, 0xb061, 0xb167, 0xb168]
+                .into_iter()
+                .collect()
+        );
+        assert!(full.is_subset(&forensic));
+        assert!(sig.is_subset(&measurements));
+        assert!(measurements.is_subset(&forensic));
+        assert_eq!(
+            measurements
+                .difference(&sig)
+                .copied()
+                .collect::<HashSet<_>>(),
+            [0xb17f, 0xb180, 0xb062, 0xb0ea, 0xb0eb]
+                .into_iter()
+                .collect()
+        );
+        for code in [0x11eb, 0xb063, 0xb064, 0xb114] {
+            assert!(!measurements.contains(&code));
+        }
+    }
     #[test]
     fn full_profile_is_the_upstream_set() {
         assert_eq!(
@@ -775,6 +894,7 @@ mod tests {
         "clock_sync_mode",
         "analyzers",
         "capture_profile",
+        "internal_storage_guard",
         "min_space_to_start_recording_mb",
         "min_space_to_continue_recording_mb",
         "max_recording_store_size_mb",
@@ -817,7 +937,14 @@ mod tests {
                     panic!("{path} is not an object");
                 };
                 for (leaf, v) in leaves {
-                    assert!(v.is_boolean(), "{path}/{leaf} is not a boolean: {v}");
+                    if leaf == "nas_reject_cause_severity" {
+                        let map = v.as_object().expect("cause severity map");
+                        assert!(map.iter().all(|(k, v)| v.as_str().is_some_and(|s| {
+                            rayhunter::analysis::nas_reject::override_entry(k, s).is_ok()
+                        })));
+                    } else {
+                        assert!(v.is_boolean(), "{path}/{leaf} is not a boolean: {v}");
+                    }
                 }
                 continue;
             }

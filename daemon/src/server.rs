@@ -359,6 +359,9 @@ pub async fn set_config(
         ));
     }
     let mut config = merged_config(&state.config, body)?;
+    if crate::config::internal_storage_mode() {
+        crate::config::apply_internal_storage_limits(&mut config);
+    }
     if config.gps_mode != GpsMode::Fixed {
         config.gps_fixed_latitude = None;
         config.gps_fixed_longitude = None;

@@ -35,3 +35,5 @@ pub mod propagation_fingerprint;
 
 pub mod catcher_score;
 pub mod rach_timing_advance;
+
+pub mod paging_rate;

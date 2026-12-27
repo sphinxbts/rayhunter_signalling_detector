@@ -43,12 +43,25 @@ pub fn analyzer_coverage(
         "LTE NAS identity requests and LTE RRC context"
     );
     lte!(no_nas_messages, "LTE NAS and observation interval");
-    lte!(nas_reject_identity, "LTE NAS reject");
+    lte!(
+        nas_reject_identity,
+        "LTE NAS reject; OTA protection copies requested only by Measurements or Forensic; encrypted/missing copy remains unknown"
+    );
     lte!(auth_failure, "LTE NAS authentication failure");
     lte!(null_integrity, "LTE NAS security mode");
     lte!(identity_disclosure, "LTE NAS identity response");
     lte!(rat_downgrade, "LTE RRC");
     lte!(imsi_paging, "LTE RRC PCCH");
+    add(
+        "abnormal_paging_rate",
+        config.abnormal_paging_rate,
+        if pcap_only {
+            "unavailable"
+        } else {
+            "unverified"
+        },
+        "DIAG RRC PCCH with full PCI/EARFCN; six complete same-cell observation windows; no own-subscriber attribution",
+    );
     lte!(rrc_null_integrity, "LTE RRC security mode");
     lte!(
         pre_security_ue_info,
@@ -66,7 +79,7 @@ pub fn analyzer_coverage(
         } else {
             "unverified"
         },
-        "ML1 serving PCI/EARFCN/RSRP; requires full profile and observed modem measurement delivery",
+        "ML1 serving PCI/EARFCN/RSRP; requires full, measurements or forensic profile and observed modem measurement delivery",
     );
     add(
         "rach_timing_advance",
@@ -133,7 +146,7 @@ mod tests {
         let config = AnalyzerConfig::default();
         for (signalling, pcap) in [(true, false), (false, true)] {
             let rows = analyzer_coverage(&config, signalling, pcap);
-            assert_eq!(rows.len(), 27);
+            assert_eq!(rows.len(), 28);
             assert_eq!(
                 rows.iter()
                     .find(|r| r.key == "cell_consistency")

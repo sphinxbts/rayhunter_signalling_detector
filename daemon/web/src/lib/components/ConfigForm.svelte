@@ -339,15 +339,19 @@
 
                 <div class="border-t border-gray-200 pt-4 mt-6 space-y-3">
                     <h3 class="text-lg font-semibold text-gray-800 mb-4">Storage Management</h3>
+                    {#if config.internal_storage_guard}<p class="text-sm text-orange-800">Internal flash safety policy active: measurements/signalling only, rotation at most 4 MiB, completed recordings target at most 24 MiB, retention at most 2 days. Recording pauses before the free-space reserve is exhausted; flagged files are preserved.</p>{/if}
                     <FormField id="capture_profile" label="Capture profile">
                         <select id="capture_profile" bind:value={config.capture_profile} class="form-control w-full">
-                            <option value="full">Full (includes user IP traffic and measurements)</option>
+                            <option value="full" disabled={config.internal_storage_guard}>Full (includes user IP traffic and measurements)</option>
+                            <option value="measurements">Measurements (signalling, LTE cells and RACH; no user IP)</option>
+                            <option value="forensic" disabled={config.internal_storage_guard}>Forensic (full plus extra security and radio logs; includes user IP)</option>
                             <option value="signalling">Signalling only (no user IP traffic or ML1)</option>
                         </select>
                     </FormField>
                     {#if config.capture_profile === 'signalling'}
-                        <p>ML1 evidence is unavailable under this profile. The existing SIB-only cell-consistency check can still run. ML1-to-cell correlation is not implemented.</p>
+                        <p>ML1 evidence is unavailable under this profile. The existing SIB-only cell-consistency check can still run. Connected-mode RRC reports can still be observed.</p>
                     {/if}
+                    <p>Capture profile changes require a daemon restart. Protected NAS copies are requested by Measurements and Forensic; delivery is not verified. Forensic-only extra radio logs are retained for replay, not interpreted.</p>
                     <p>RRLP (2G): unavailable until decodable GSM dedicated-channel evidence is observed. Actual M7350 capture coverage is unverified.</p>
                     <FormField id="rotate_recording_mb" label="Rotate at compressed QMDL size (MiB; 0 disables)">
                         <input id="rotate_recording_mb" type="number" min="0" bind:value={config.rotate_recording_mb} class="form-control w-full" />
@@ -581,6 +585,7 @@
                             bind:checked={config.analyzers.identity_exposure_ratio}
                         />
                         <CheckboxField id="rach_timing_advance" label="RACH timing advance (experimental)" bind:checked={config.analyzers.rach_timing_advance} />
+                        <CheckboxField id="abnormal_paging_rate" label="Abnormal cell-wide paging frequency (experimental)" bind:checked={config.analyzers.abnormal_paging_rate} help="Count-only PCCH baseline; cannot identify targeted pages." />
                         <CheckboxField id="catcher_score" label="Combined evidence score (experimental)" bind:checked={config.analyzers.catcher_score} />
                         <CheckboxField
                             id="cell_consistency"

@@ -11,7 +11,7 @@
     </div>
     {#if info?.serving}
         {@const serving = info.serving}
-        <h3 class="font-medium mb-2">Serving cell</h3>
+        <h3 class="font-medium mb-2">Serving cell {serving.source === 'rrc_connected_report' ? '(connected-mode RRC report)' : '(idle ML1)'}</h3>
         <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
             {#each [['RSRP', signal(serving.rsrp_dbm, 'dBm')], ['RSRQ', signal(serving.rsrq_db, 'dB')], ['RSSI', signal(serving.rssi_dbm, 'dBm')], ['PCI', String(serving.pci)], ['EARFCN', String(serving.earfcn)], ['LTE band', serving.band === null ? '—' : String(serving.band)]] as field (field[0])}
                 <div class="rounded-md bg-gray-50 border border-gray-200 p-2">
@@ -44,7 +44,8 @@
         {:else}
             <p class="text-sm text-gray-600">{info.neighbor_reports_observed ? 'No neighbouring cells in the latest reports.' : 'No fresh neighbour reports. This does not establish that no neighbours exist.'}</p>
         {/if}
-        <p class="mt-2 text-xs text-gray-500">PCI and EARFCN describe local radio signals, not unique tower identities. Measurements may stop in connected mode; none of these values alone establishes an IMSI catcher.</p>
+        {#if info.unmapped_neighbors}<p class="mt-2 text-sm text-gray-600">Connected-mode neighbour report observed, but its measurement ID could not be mapped to an LTE carrier.</p>{/if}
+        <p class="mt-2 text-xs text-gray-500">PCI and EARFCN describe local radio signals, not unique tower identities. Connected-mode RRC values are quantized estimates and RSSI is unavailable. Reports arrive only when configured by the network.</p>
     {/if}
     {#if info?.history.length}
         <details class="mt-3 border-t border-gray-200 pt-3">

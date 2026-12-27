@@ -70,8 +70,32 @@ pub struct AnalyzerConfig {
     pub lpp_location_tracking: bool,
     pub rrlp_location_request: bool,
     pub silent_sms: bool,
+    pub abnormal_paging_rate: bool,
+    #[serde(default, deserialize_with = "deserialize_cause_overrides")]
+    pub nas_reject_cause_severity: std::collections::BTreeMap<String, String>,
 }
 
+fn deserialize_cause_overrides<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<std::collections::BTreeMap<String, String>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let mut out = std::collections::BTreeMap::new();
+    if let serde_json::Value::Object(map) = value {
+        for (key, value) in map {
+            if let Some(v) = value.as_str()
+                && let Ok((cause, severity)) = super::nas_reject::override_entry(&key, v)
+            {
+                out.insert(
+                    cause.to_string(),
+                    format!("{severity:?}").to_ascii_lowercase(),
+                );
+            } else {
+                log::warn!("Ignoring invalid NAS reject severity override");
+            }
+        }
+    }
+    Ok(out)
+}
 impl Default for AnalyzerConfig {
     fn default() -> Self {
         AnalyzerConfig {
@@ -80,6 +104,8 @@ impl Default for AnalyzerConfig {
             lpp_location_tracking: false,
             rrlp_location_request: false,
             silent_sms: false,
+            abnormal_paging_rate: false,
+            nas_reject_cause_severity: Default::default(),
             diagnostic_analyzer: true,
             connection_redirect_2g_downgrade: true,
             lte_sib6_and_7_downgrade: true,
@@ -192,6 +218,14 @@ pub struct Event {
 /// much memory your [Analyzer] uses at runtime, since rayhunter may run for
 /// many hours at a time with dozens of [Analyzers](Analyzer) working in parallel.
 /// Input for analyzers that may emit more than one observation per packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RadioContext {
+    pub earfcn: u32,
+    pub pci: u16,
+    pub sfn: u32,
+    pub subframe: u8,
+}
+
 pub enum HeuristicInput<'a> {
     InformationElement(&'a InformationElement),
     Measurement(&'a Ml1Measurement),
@@ -270,6 +304,9 @@ pub trait Analyzer {
     }
 
     /// Finalize pending observations once, with no assumed successful completion.
+    fn reset_context(&mut self) {}
+    fn observe_radio_context(&mut self, _context: RadioContext) {}
+
     fn observes_events(&self) -> bool {
         false
     }
@@ -585,11 +622,13 @@ impl Harness {
         }
 
         if analyzer_config.nas_reject_identity {
-            harness.add_analyzer(Box::new(NasRejectAnalyzer))
+            harness.add_analyzer(Box::new(NasRejectAnalyzer::with_cause_severity(
+                &analyzer_config.nas_reject_cause_severity,
+            )))
         }
 
         if analyzer_config.auth_failure {
-            harness.add_analyzer(Box::new(AuthFailureAnalyzer))
+            harness.add_analyzer(Box::new(AuthFailureAnalyzer::default()))
         }
 
         if analyzer_config.null_integrity {
@@ -604,6 +643,9 @@ impl Harness {
             harness.add_analyzer(Box::new(RatDowngradeAnalyzer))
         }
 
+        if analyzer_config.abnormal_paging_rate {
+            harness.add_analyzer(Box::new(super::paging_rate::PagingRateAnalyzer::default()));
+        }
         if analyzer_config.imsi_paging {
             harness.add_analyzer(Box::new(ImsiPagingAnalyzer))
         }
@@ -677,12 +719,18 @@ impl Harness {
         let gsmtap_offset = 20 + 8;
         let Some(gsmtap_data) = packet.data.get(gsmtap_offset..) else {
             self.incident_tracker.clear();
+            for analyzer in &mut self.analyzers {
+                analyzer.reset_context();
+            }
             row.skipped_message_reason = Some("Truncated packet header".into());
             self.dispatch(&mut row, HeuristicInput::SkippedPacket, packet_timestamp);
             return row;
         };
         if gsmtap_data.len() < 16 || gsmtap_data[0] != 2 || gsmtap_data[1] != 4 {
             self.incident_tracker.clear();
+            for analyzer in &mut self.analyzers {
+                analyzer.reset_context();
+            }
             row.skipped_message_reason = Some("Unsupported or truncated GSMTAP header".into());
             self.dispatch(&mut row, HeuristicInput::SkippedPacket, packet_timestamp);
             return row;
@@ -692,6 +740,9 @@ impl Harness {
             Ok(gsmtap_type) => GsmtapHeader::new(gsmtap_type),
             Err(err) => {
                 self.incident_tracker.clear();
+                for analyzer in &mut self.analyzers {
+                    analyzer.reset_context();
+                }
                 row.skipped_message_reason = Some(format!("failed to read GsmtapHeader: {err:?}"));
                 self.dispatch(&mut row, HeuristicInput::SkippedPacket, packet_timestamp);
                 self.assert_events_match_analyzers(&row.events);
@@ -714,7 +765,9 @@ impl Harness {
             // skip reason, so they do not inflate the unsupported-skip metric. A
             // future LTE-MAC analyzer (T-OR-117) could consume them.
             Err(InformationElementError::UnsupportedGsmtapType(
-                GsmtapType::LteMac | GsmtapType::LteMacFramed,
+                GsmtapType::LteMac
+                | GsmtapType::LteMacFramed
+                | GsmtapType::LteNas(crate::gsmtap::LteNasSubtype::Secure),
             )) => {
                 self.dispatch(&mut row, HeuristicInput::SkippedPacket, packet_timestamp);
                 self.assert_events_match_analyzers(&row.events);
@@ -723,6 +776,9 @@ impl Harness {
             Err(err) => {
                 if !matches!(err, InformationElementError::UnsupportedGsmtapType(_)) {
                     self.incident_tracker.clear();
+                    for analyzer in &mut self.analyzers {
+                        analyzer.reset_context();
+                    }
                 }
                 let msg = format!(
                     "in packet {}, failed to convert gsmtap message to IE: {err:?}",
@@ -756,10 +812,28 @@ impl Harness {
             Ok(msg) => msg,
             Err(err) => {
                 self.incident_tracker.clear();
+                for analyzer in &mut self.analyzers {
+                    analyzer.reset_context();
+                }
                 row.skipped_message_reason = Some(format!("{err:?}"));
                 return row;
             }
         };
+        if let Message::Log {
+            body: crate::diag::diaglog::LogBody::LteRrcOtaMessage { packet, .. },
+            ..
+        } = &qmdl_message
+        {
+            let context = RadioContext {
+                earfcn: packet.get_earfcn(),
+                pci: packet.get_physical_cell_id(),
+                sfn: packet.get_sfn(),
+                subframe: packet.get_subfn(),
+            };
+            for analyzer in &mut self.analyzers {
+                analyzer.observe_radio_context(context);
+            }
+        }
         let packet_timestamp = if let Message::Log { timestamp, .. } = &qmdl_message {
             Some(timestamp.to_datetime())
         } else {
@@ -796,6 +870,9 @@ impl Harness {
             }
             Err(err) => {
                 self.incident_tracker.clear();
+                for analyzer in &mut self.analyzers {
+                    analyzer.reset_context();
+                }
                 row.skipped_message_reason = Some(format!("{err:?}"));
                 if let Some(timestamp) = packet_timestamp {
                     self.dispatch(&mut row, HeuristicInput::SkippedPacket, timestamp);
@@ -811,7 +888,9 @@ impl Harness {
             // MAC frames are dropped without a skip reason, so they stop counting
             // as unsupported skips in `rayhunter-check`.
             Err(InformationElementError::UnsupportedGsmtapType(
-                GsmtapType::LteMac | GsmtapType::LteMacFramed,
+                GsmtapType::LteMac
+                | GsmtapType::LteMacFramed
+                | GsmtapType::LteNas(crate::gsmtap::LteNasSubtype::Secure),
             )) => {
                 self.dispatch(&mut row, HeuristicInput::SkippedPacket, timestamp);
                 self.assert_events_match_analyzers(&row.events);
@@ -819,6 +898,9 @@ impl Harness {
             }
             Err(err) => {
                 self.incident_tracker.clear();
+                for analyzer in &mut self.analyzers {
+                    analyzer.reset_context();
+                }
                 row.skipped_message_reason = Some(format!("{err:?}"));
                 self.dispatch(&mut row, HeuristicInput::SkippedPacket, timestamp);
                 self.assert_events_match_analyzers(&row.events);
@@ -1074,7 +1156,7 @@ mod tests {
     #[test]
     fn new_with_config_wires_auth_failure_only_when_enabled() {
         let metadata = DeviceMetadata::default();
-        let expected = AuthFailureAnalyzer.get_name().into_owned();
+        let expected = AuthFailureAnalyzer::default().get_name().into_owned();
         let has = |config: &AnalyzerConfig| {
             Harness::new_with_config(config, &metadata)
                 .get_metadata()
@@ -1282,6 +1364,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn protected_nas_log_is_not_replayed_as_plain_and_matches_both_orders() {
+        use crate::diag::diaglog::{LogBody, Nas4GMessageDirection};
+        let config = AnalyzerConfig {
+            nas_reject_identity: true,
+            diagnostic_analyzer: false,
+            ..Default::default()
+        };
+        let mut h = Harness::new_with_config(&config, &DeviceMetadata::default());
+        let wire = |second, bytes: Vec<u8>| {
+            log_message(
+                second,
+                LogBody::Nas4GMessage {
+                    log_type: 0xb0ea,
+                    direction: Nas4GMessageDirection::Downlink,
+                    ext_header_version: 1,
+                    rrc_rel: 15,
+                    rrc_version_minor: 0,
+                    rrc_version_major: 0,
+                    msg: bytes,
+                },
+            )
+        };
+        let raw = vec![0x17, 0, 0, 0, 0, 1, 7, 68, 9];
+        let row = h.analyze_qmdl_message(Ok(wire(0, raw.clone())));
+        assert_eq!(row.get_max_event_type(), EventType::Informational);
+        let r = replay_nas(&mut h, true, vec![7, 68, 9], 0);
+        assert!(
+            r.events
+                .iter()
+                .flatten()
+                .any(|e| e.message.contains("integrity-only"))
+        );
+        let mut h = Harness::new_with_config(&config, &DeviceMetadata::default());
+        let r = replay_nas(&mut h, true, vec![7, 68, 9], 0);
+        assert_eq!(r.get_max_event_type(), EventType::Medium);
+        let r = h.analyze_qmdl_message(Ok(wire(0, raw)));
+        assert!(
+            r.events
+                .iter()
+                .flatten()
+                .any(|e| e.message.contains("security evidence"))
+        );
+        assert_eq!(r.get_max_event_type(), EventType::Informational);
+        let r = h.analyze_qmdl_message(Ok(wire(0, vec![0x27, 0, 0, 0, 0, 1, 7, 68, 9])));
+        assert!(!r.contains_warnings());
+    }
     fn replay_nas(h: &mut Harness, downlink: bool, bytes: Vec<u8>, second: u64) -> AnalysisRow {
         h.analyze_qmdl_message(Ok(log_message(
             (second * 800) << 16,

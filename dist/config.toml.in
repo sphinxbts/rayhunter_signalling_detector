@@ -113,6 +113,9 @@ wifi_enabled = false
 # Enable/disable specific IMSI catcher detection heuristics
 # See https://github.com/EFForg/rayhunter/blob/main/doc/heuristics.md for details
 [analyzers]
+abnormal_paging_rate = false
+# Optional cause severity overrides (info/low/medium/high).
+# nas_reject_cause_severity = { "9" = "medium", "10" = "low" }
 # Experimental: enable only for appropriate capture profiles.
 lpp_location_request = false
 lpp_location_tracking = false

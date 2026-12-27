@@ -13,6 +13,7 @@ export interface CellMeasurement {
     rsrq_db: number | null;
     rssi_dbm: number | null;
     last_seen: string;
+    source?: 'idle_ml1' | 'rrc_connected_report';
 }
 export interface ServingCell extends CellMeasurement { identity: CellIdentity | null; }
 export interface CellInfo {
@@ -21,6 +22,8 @@ export interface CellInfo {
     neighbors: CellMeasurement[];
     history: ServingCell[];
     neighbor_reports_observed: boolean;
+    connected_report?: boolean;
+    unmapped_neighbors?: boolean;
 }
 
 export async function get_cell_info(): Promise<CellInfo> {
@@ -35,7 +38,7 @@ export function cell_status(info: CellInfo | null): string {
     if (!info) return 'Cell measurement API unavailable';
     switch (info.status) {
         case 'paused': return 'Recording paused — measurements unavailable';
-        case 'profile_disabled': return 'Unavailable in the signalling-only capture profile';
+        case 'profile_disabled': return 'signalling-only profile: waiting for connected-mode RRC reports; idle ML1 disabled';
         case 'stale': return 'No fresh measurements in the last 30 seconds';
         case 'waiting': return 'Waiting for supported LTE measurement logs';
         case 'observed': return 'Recent LTE measurements';

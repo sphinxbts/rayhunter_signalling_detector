@@ -15,3 +15,16 @@
 ## Follow-on Orbic roadmap
 
 See [ORBIC-ROADMAP.md](ORBIC-ROADMAP.md) for the live LTE cell panel, security, detector changes, and hardware limitations. T-OR-115 and T-OR-116 are deferred; new experimental analyzers remain off by default.
+
+## M7350 internal-storage and selective Orbic phase 2
+
+- M7350 v8 no-SD installer software path and conservative internal-storage policy
+  implemented; physical upgrade and Telnet closure remain unverified.
+- T-OR-137 Measurements/Forensic capture profiles added. Measurements provides
+  signalling, idle ML1, RACH responses and protected EMM with no IP or MAC DL/UL.
+- T-OR-128 cause catalogue/overrides, T-OR-109 retry state and benign resync
+  suppression, T-OR-108/171 limited NAS phase/reattach/OTA header correlation.
+- Connected-mode RRC reports with confirmed MeasId carrier mapping; no native
+  connected ML1 decoding. Experimental cell-wide paging rate (off by default).
+- See [selective roadmap](ORBIC-ROADMAP.md) for exact limitations and
+  remaining active-SIM/hardware tests.
