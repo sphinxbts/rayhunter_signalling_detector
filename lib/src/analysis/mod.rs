@@ -19,6 +19,7 @@ pub mod null_integrity;
 pub mod priority_2g_downgrade;
 pub mod rat_downgrade;
 pub mod rrc_null_integrity;
+pub mod security_observation;
 pub mod test_analyzer;
 #[cfg(test)]
 pub(crate) mod test_util;

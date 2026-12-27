@@ -4,6 +4,7 @@
 //! PCI/EARFCN are local radio references, not tower identities.
 use chrono::{DateTime, Utc};
 use rayhunter::analysis::information_element::{InformationElement, LteInformationElement};
+use rayhunter::analysis::security_observation::{NasSecurityEvent, nas_security_event};
 use rayhunter::analysis::measurement::{
     Ml1Measurement, rsrp_in_range, rsrq_in_range, rssi_in_range,
 };
@@ -16,6 +17,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 const MAX_AGE: Duration = Duration::from_secs(30);
+const SECURITY_MAX_AGE: Duration = Duration::from_secs(300);
+const RRC_CONTEXT_MAX_AGE: Duration = Duration::from_secs(120);
+const SECURITY_RESPONSE_WINDOW: Duration = Duration::from_secs(10);
 const MAX_CHANNELS: usize = 16;
 const MAX_HISTORY: usize = 64;
 
@@ -78,6 +82,69 @@ pub struct CellInfo {
     pub neighbor_reports_observed: bool,
     pub connected_report: bool,
     pub unmapped_neighbors: bool,
+    pub security: CellSecurity,
+}
+
+/// A requested algorithm pair, never a claim about active encryption.
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
+pub struct SecuritySelection {
+    pub ciphering: Option<u8>,
+    pub integrity: Option<u8>,
+    #[cfg_attr(feature = "apidocs", schema(value_type = String))]
+    pub observed_at: DateTime<Utc>,
+    pub response: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
+pub struct RrcSecuritySelection {
+    pub selection: SecuritySelection,
+    pub earfcn: u32,
+    pub pci: u16,
+    pub matches_serving: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
+pub struct CellSecurity {
+    pub rrc: Option<RrcSecuritySelection>,
+    pub nas: Option<SecuritySelection>,
+    pub rrc_status: &'static str,
+    pub nas_status: &'static str,
+}
+
+struct TimedSecuritySelection {
+    at: Instant,
+    selection: SecuritySelection,
+}
+
+impl TimedSecuritySelection {
+    fn new(ciphering: Option<u8>, integrity: Option<u8>, now: Instant) -> Self {
+        Self {
+            at: now,
+            selection: SecuritySelection {
+                ciphering,
+                integrity,
+                observed_at: Utc::now(),
+                response: "not_observed",
+            },
+        }
+    }
+
+    fn observe_response(&mut self, response: &'static str, now: Instant) {
+        if self.selection.response == "not_observed"
+            && now.duration_since(self.at) <= SECURITY_RESPONSE_WINDOW
+        {
+            self.selection.response = response;
+        }
+    }
+}
+
+struct RrcSecuritySample {
+    key: (u32, u16),
+    transaction: u8,
+    timed: TimedSecuritySelection,
 }
 
 #[derive(Default)]
@@ -94,6 +161,8 @@ pub struct CellTracker {
     pending_config: Option<(u8, Instant)>,
     config_ready: bool,
     last_rrc: Option<Instant>,
+    rrc_security: Option<RrcSecuritySample>,
+    nas_security: Option<TimedSecuritySelection>,
 }
 
 pub fn band_for_earfcn(earfcn: u32) -> Option<u16> {
@@ -160,6 +229,7 @@ pub fn band_for_earfcn(earfcn: u32) -> Option<u16> {
 impl CellTracker {
     pub fn invalidate_after_gap(&mut self) {
         self.clear_connected();
+        self.nas_security = None;
         self.serving = None;
         self.neighbors.clear();
     }
@@ -177,6 +247,21 @@ impl CellTracker {
         if let Some(measurement) = Ml1Measurement::from_log_body(body) {
             self.measurement(measurement, now);
             return;
+        }
+        // Only plain EMM DIAG logs; never attempt to parse protected NAS as plaintext.
+        if let LogBody::Nas4GMessage { log_type, .. } = body
+            && matches!(*log_type, 0xb0ec | 0xb0ed)
+        {
+            if let Ok(Some((_, tap))) = rayhunter::gsmtap::parser::parse(message.clone())
+                && let Ok(ie) = InformationElement::try_from(&tap)
+            {
+                if let Some(event) = nas_security_event(&ie, tap.header.uplink) {
+                    self.observe_nas_event(event, now);
+                }
+            } else {
+                // A missing decoded EMM message may have changed the context.
+                self.nas_security = None;
+            }
         }
         if let LogBody::LteRrcOtaMessage { packet, .. } = body {
             let Ok(Some((_, tap))) = rayhunter::gsmtap::parser::parse(message.clone()) else {
@@ -213,11 +298,94 @@ impl CellTracker {
         self.pending_config = None;
         self.config_ready = false;
         self.last_rrc = None;
+        self.rrc_security = None;
         if self.connected {
             self.serving = None;
             self.neighbors.clear();
             self.connected = false;
         }
+    }
+
+    fn observe_nas_event(&mut self, event: NasSecurityEvent, now: Instant) {
+        match event {
+            NasSecurityEvent::Requested {
+                ciphering,
+                integrity,
+            } => {
+                self.nas_security = Some(TimedSecuritySelection::new(ciphering, integrity, now));
+            }
+            NasSecurityEvent::Complete | NasSecurityEvent::Reject => {
+                if let Some(sample) = &mut self.nas_security {
+                    let response = if event == NasSecurityEvent::Complete {
+                        "completion_observed"
+                    } else {
+                        "failure_observed"
+                    };
+                    sample.observe_response(response, now);
+                }
+            }
+            NasSecurityEvent::Invalidate => self.nas_security = None,
+        }
+    }
+
+    fn observe_rrc_response(
+        &mut self,
+        key: (u32, u16),
+        transaction: u8,
+        response: &'static str,
+        now: Instant,
+    ) {
+        if let Some(sample) = &mut self.rrc_security
+            && sample.key == key
+            && sample.transaction == transaction
+        {
+            sample.timed.observe_response(response, now);
+        }
+    }
+
+    fn security_snapshot(
+        &self,
+        recording: bool,
+        serving: Option<&ServingCell>,
+        now: Instant,
+    ) -> CellSecurity {
+        let mut security = CellSecurity {
+            rrc: None,
+            nas: None,
+            rrc_status: if recording { "unknown" } else { "paused" },
+            nas_status: if recording { "unknown" } else { "paused" },
+        };
+        if !recording {
+            return security;
+        }
+        if let Some(sample) = &self.rrc_security {
+            if now.duration_since(sample.timed.at) >= SECURITY_MAX_AGE
+                || self
+                    .last_rrc
+                    .is_none_or(|at| now.duration_since(at) >= RRC_CONTEXT_MAX_AGE)
+            {
+                security.rrc_status = "stale";
+            } else if serving.is_some_and(|s| s.radio.key() != sample.key) {
+                security.rrc_status = "unmatched";
+            } else {
+                security.rrc_status = "observed";
+                security.rrc = Some(RrcSecuritySelection {
+                    selection: sample.timed.selection.clone(),
+                    earfcn: sample.key.0,
+                    pci: sample.key.1,
+                    matches_serving: serving.is_some(),
+                });
+            }
+        }
+        if let Some(sample) = &self.nas_security {
+            if now.duration_since(sample.at) >= SECURITY_MAX_AGE {
+                security.nas_status = "stale";
+            } else {
+                security.nas_status = "observed";
+                security.nas = Some(sample.selection.clone());
+            }
+        }
+        security
     }
 
     fn apply_meas_config(&mut self, config: &rrc::MeasConfig) {
@@ -267,7 +435,7 @@ impl CellTracker {
         };
         if self
             .last_rrc
-            .is_some_and(|at| now.duration_since(at) > Duration::from_secs(120))
+            .is_some_and(|at| now.duration_since(at) >= RRC_CONTEXT_MAX_AGE)
         {
             self.clear_connected();
         }
@@ -289,11 +457,32 @@ impl CellTracker {
                     return;
                 };
                 match c1 {
+                    rrc::DL_DCCH_MessageType_c1::SecurityModeCommand(command) => {
+                        self.rrc_security = None;
+                        if let rrc::SecurityModeCommandCriticalExtensions::C1(
+                            rrc::SecurityModeCommandCriticalExtensions_c1::SecurityModeCommand_r8(ies),
+                        ) = &command.critical_extensions
+                        {
+                            let algo = &ies.security_config_smc.security_algorithm_config;
+                            self.rrc_security = Some(RrcSecuritySample {
+                                key,
+                                transaction: command.rrc_transaction_identifier.0,
+                                timed: TimedSecuritySelection::new(
+                                    Some(algo.ciphering_algorithm.0),
+                                    Some(algo.integrity_prot_algorithm.0),
+                                    now,
+                                ),
+                            });
+                        }
+                    }
                     rrc::DL_DCCH_MessageType_c1::RrcConnectionRelease(_) => self.clear_connected(),
                     rrc::DL_DCCH_MessageType_c1::RrcConnectionReconfiguration(reconfig) => {
                         if let rrc::RRCConnectionReconfigurationCriticalExtensions::C1(
                             rrc::RRCConnectionReconfigurationCriticalExtensions_c1::RrcConnectionReconfiguration_r8(ies)
                         ) = &reconfig.critical_extensions {
+                            if ies.security_config_ho.is_some() {
+                                self.rrc_security = None;
+                            }
                             if ies.mobility_control_info.is_some() || ies.non_critical_extension.is_some() {
                                 // Handover / extension semantics are not fully mapped.
                                 self.clear_connected();
@@ -312,6 +501,37 @@ impl CellTracker {
                 }
                 self.rrc_cell = Some(key);
                 self.last_rrc = Some(now);
+                if let rrc::UL_DCCH_MessageType::C1(c1) = &msg.message {
+                    match c1 {
+                        rrc::UL_DCCH_MessageType_c1::SecurityModeComplete(complete)
+                            if matches!(
+                                &complete.critical_extensions,
+                                rrc::SecurityModeCompleteCriticalExtensions::SecurityModeComplete_r8(_)
+                            ) =>
+                        {
+                            self.observe_rrc_response(
+                                key,
+                                complete.rrc_transaction_identifier.0,
+                                "completion_observed",
+                                now,
+                            );
+                        }
+                        rrc::UL_DCCH_MessageType_c1::SecurityModeFailure(failure)
+                            if matches!(
+                                &failure.critical_extensions,
+                                rrc::SecurityModeFailureCriticalExtensions::SecurityModeFailure_r8(_)
+                            ) =>
+                        {
+                            self.observe_rrc_response(
+                                key,
+                                failure.rrc_transaction_identifier.0,
+                                "failure_observed",
+                                now,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
                 if let rrc::UL_DCCH_MessageType::C1(rrc::UL_DCCH_MessageType_c1::RrcConnectionReconfigurationComplete(complete)) = &msg.message
                     && let Some((id, at)) = self.pending_config
                     && id == complete.rrc_transaction_identifier.0
@@ -402,6 +622,13 @@ impl CellTracker {
     }
 
     fn set_serving(&mut self, radio: CellMeasurement, now: Instant) {
+        if self
+            .rrc_security
+            .as_ref()
+            .is_some_and(|s| s.key != radio.key())
+        {
+            self.rrc_security = None;
+        }
         let same = self
             .serving
             .as_ref()
@@ -441,7 +668,7 @@ impl CellTracker {
     fn measurement(&mut self, m: Ml1Measurement, now: Instant) {
         match m {
             Ml1Measurement::ServingCell(s) if s.pci <= 503 => {
-                if self.connected {
+                if self.connected || self.rrc_security.is_some() {
                     self.clear_connected();
                 }
                 let radio =
@@ -512,7 +739,9 @@ impl CellTracker {
         } else {
             "waiting"
         };
+        let security = self.security_snapshot(recording, serving.as_ref(), now);
         CellInfo {
+            security,
             status,
             serving,
             neighbors,
@@ -734,6 +963,129 @@ mod tests {
         tracker.invalidate_after_gap();
         assert!(tracker.snapshot_at(true, true, now).serving.is_none());
     }
+    fn security_command() -> InformationElement {
+        // Reference pycrate DL-DCCH SecurityModeCommand selecting EIA2.
+        let bytes = [0x30, 0x00, 0x20];
+        InformationElement::LTE(Box::new(LteInformationElement::DlDcch(
+            rayhunter::telcom_parser::decode(&bytes).unwrap(),
+        )))
+    }
+
+    #[test]
+    fn rrc_security_requires_cell_and_transaction_match() {
+        let mut tracker = CellTracker::default();
+        let now = Instant::now();
+        let key = (6300, 12);
+        tracker.measurement(serving(12, 6300), now);
+        tracker.observe_rrc(&security_command(), key, now);
+        let sample = tracker.snapshot_at(true, true, now).security.rrc.unwrap();
+        assert_eq!(sample.selection.integrity, Some(2));
+        assert_eq!(sample.selection.response, "not_observed");
+        assert!(sample.matches_serving);
+        let transaction = tracker.rrc_security.as_ref().unwrap().transaction;
+        tracker.observe_rrc_response(key, (transaction + 1) % 4, "completion_observed", now);
+        tracker.observe_rrc_response((6300, 13), transaction, "completion_observed", now);
+        assert_eq!(
+            tracker
+                .snapshot_at(true, true, now)
+                .security
+                .rrc
+                .unwrap()
+                .selection
+                .response,
+            "not_observed"
+        );
+        tracker.observe_rrc_response(key, transaction, "completion_observed", now);
+        assert_eq!(
+            tracker
+                .snapshot_at(true, true, now)
+                .security
+                .rrc
+                .unwrap()
+                .selection
+                .response,
+            "completion_observed"
+        );
+        tracker.measurement(serving(13, 6300), now);
+        assert!(tracker.snapshot_at(true, true, now).security.rrc.is_none());
+    }
+
+    #[test]
+    fn security_expires_and_is_cleared_on_gap_or_pause() {
+        let mut tracker = CellTracker::default();
+        let now = Instant::now();
+        tracker.observe_rrc(&security_command(), (6300, 12), now);
+        tracker.observe_nas_event(
+            NasSecurityEvent::Requested {
+                ciphering: Some(0),
+                integrity: Some(2),
+            },
+            now,
+        );
+        // Signalling-only profile can show observations without claiming a cell match.
+        let snapshot = tracker.snapshot_at(true, false, now).security;
+        assert!(!snapshot.rrc.unwrap().matches_serving);
+        assert_eq!(snapshot.nas.unwrap().ciphering, Some(0));
+        let paused = tracker.snapshot_at(false, true, now).security;
+        assert!(paused.rrc.is_none() && paused.nas.is_none());
+        assert_eq!(paused.rrc_status, "paused");
+        let expired = tracker
+            .snapshot_at(true, false, now + SECURITY_MAX_AGE)
+            .security;
+        assert!(expired.rrc.is_none() && expired.nas.is_none());
+        assert_eq!(expired.rrc_status, "stale");
+        assert_eq!(expired.nas_status, "stale");
+        tracker.invalidate_after_gap();
+        let gap = tracker.snapshot_at(true, false, now).security;
+        assert!(gap.rrc.is_none() && gap.nas.is_none());
+    }
+
+    #[test]
+    fn nas_security_keeps_modem_context_separate_from_rrc() {
+        let mut tracker = CellTracker::default();
+        let now = Instant::now();
+        tracker.observe_nas_event(NasSecurityEvent::Complete, now);
+        assert!(tracker.snapshot_at(true, true, now).security.nas.is_none());
+        tracker.observe_nas_event(
+            NasSecurityEvent::Requested {
+                ciphering: Some(2),
+                integrity: Some(0),
+            },
+            now,
+        );
+        tracker.clear_connected();
+        tracker.observe_nas_event(NasSecurityEvent::Reject, now);
+        assert_eq!(
+            tracker
+                .snapshot_at(true, true, now)
+                .security
+                .nas
+                .unwrap()
+                .response,
+            "failure_observed"
+        );
+        tracker.observe_nas_event(
+            NasSecurityEvent::Requested {
+                ciphering: Some(3),
+                integrity: Some(3),
+            },
+            now,
+        );
+        let late = now + SECURITY_RESPONSE_WINDOW + Duration::from_secs(1);
+        tracker.observe_nas_event(NasSecurityEvent::Complete, late);
+        assert_eq!(
+            tracker
+                .snapshot_at(true, true, late)
+                .security
+                .nas
+                .unwrap()
+                .response,
+            "not_observed"
+        );
+        tracker.observe_nas_event(NasSecurityEvent::Invalidate, late);
+        assert!(tracker.snapshot_at(true, true, late).security.nas.is_none());
+    }
+
     #[test]
     fn quantized_extreme_ranges_are_unknown_not_precise() {
         let clipped = rrc_radio(1, 6300, Some(0), Some(34));

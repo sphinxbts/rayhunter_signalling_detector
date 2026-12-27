@@ -1,5 +1,6 @@
 <script lang="ts">
     import { cell_status, signal, type CellInfo } from '$lib/cellInfo';
+    import CellSecurityView from './CellSecurityView.svelte';
     let { info }: { info: CellInfo | null } = $props();
     const clock = (value: string) => new Date(value).toLocaleTimeString();
 </script>
@@ -30,6 +31,7 @@
     {:else if info?.status === 'observed'}
         <p class="text-sm text-gray-600">No fresh serving-cell measurement.</p>
     {/if}
+    <CellSecurityView security={info?.security} />
     {#if info?.status === 'observed'}
         <h3 class="font-medium mt-4 mb-2">Neighbouring cells ({info.neighbors.length})</h3>
         {#if info.neighbors.length}

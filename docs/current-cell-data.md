@@ -6,12 +6,37 @@ RSRP/RSRQ/RSSI, first advertised PLMN, ECI, TAC, freshness, neighbours and a
 bounded serving-cell history. It uses idle ML1 measurements and connected-mode
 RRC measurement reports.
 
+## Implemented live LTE security panel
+
+The serving-cell page has separate access-stratum (RRC) and core-network
+(NAS) cards showing the last observed Security Mode Command, ciphering and
+integrity selections, observation time, and whether a subsequent response
+was observed. EEA0/EIA0 are highlighted as null requests; reserved values
+are distinct from unknown. Neither a request nor completion proves active
+encryption or authentication. NAS has no cell identifier in its plain EMM
+diagnostic log, so it is never attributed to a cell.
+
+RRC observations are keyed by EARFCN/PCI and a completion or failure is
+associated only with the same transaction identifier and radio key within
+10 seconds. A match with a fresh serving measurement is labelled separately.
+The RRC selection expires after five minutes or two minutes without dedicated
+RRC traffic and is cleared on changed context, idle transition, release,
+handover (including securityConfigHO), or uncertain decoding. No handover
+algorithm is assigned to a target without reliable target association.
+NAS responses have no RRC transaction identifier; the GUI reports only
+that a response followed a request within 10 seconds. NAS observations
+expire after five minutes and are cleared on observed attach/authentication
+or detach context changes, decode errors, gaps and recording reset.
+Both cards suppress observations while recording is paused; the signalling-only
+profile may still populate them from decoded security messages. No raw NAS,
+subscriber identity, key material or user payload is sent by this panel.
+On a modem that does not emit a readable security command, the values remain
+unknown. Existing detectors and export controls are unchanged.
+
 ## Recommended next GUI additions
 
 | Field | Existing input | Correct interpretation |
 | --- | --- | --- |
-| Access-stratum cipher and integrity (EEA/EIA) | LTE RRC SecurityModeCommand; handover/reconfiguration security config | Selected/requested, not proof of active encryption; show completion if positively observed, timestamp and cell key |
-| NAS cipher and integrity (EEA/EIA) | Decoded plain NAS EMM Security Mode Command | Separate modem NAS security context; direct cell attribution unavailable in NAS log; show last observed selection and age, not a purported cell-wide algorithm |
 | Advertised PLMN list, access status, band indicator, minimum receive-level and intra-frequency reselection | LTE SIB1 | Broadcast configuration rather than verified operator identity; preserve two/three-digit MNC |
 | Downlink bandwidth and PHICH configuration | LTE MIB on BCCH-BCH | Actual advertised values only when matching MIB received |
 | Uplink frequency/bandwidth, access barring, paging/PRACH and reselection settings | LTE SIB2/SIB3 and other system information | Only decoded matching-cell values; absent fields remain unknown |
